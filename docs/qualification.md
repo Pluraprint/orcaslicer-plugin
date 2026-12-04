@@ -19,6 +19,17 @@ version.
 - [ ] The panel follows Orca's light and dark themes, and its Content Security Policy blocks a
       test `fetch()` from the page.
 
+## Pluraprint tab
+
+- [ ] The **Pluraprint** tab appears after Orca's own tabs with the Pluraprint icon, in light
+      and dark themes.
+- [ ] Opening it shows the launcher briefly, then the station pages, signed in as the station.
+- [ ] Reloading the station pages keeps them signed in; the spent sign-in link can't be reused.
+- [ ] With Desktop stopped, the launcher waits and signs in once Desktop is back.
+- [ ] After **Send to Pluraprint**, the tab shows the job's page and the result card points to it.
+- [ ] Idle reset returns the station pages home and forgets the person.
+- [ ] Following a link from the station pages to another site and back never signs that site in.
+
 ## Presets
 
 - [ ] On first start the Pluraprint printers, processes and filaments appear under

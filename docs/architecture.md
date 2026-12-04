@@ -30,7 +30,8 @@ Every request and response is typed by `schemas/protocol-1.json`, exported from 
 | `selection.py`, `check.py` | Read what is selected in Orca and decide what Pluraprint would refuse |
 | `declaration.py` | Build the declaration that travels with a project |
 | `launch.py`, `channel.py`, `api.py`, `http.py`, `tls.py` | The launch file, the local channel, the server API and a standard-library HTTP client |
-| `ui/` | The panel page: HTML, CSS and a renderer that only displays the view model |
+| `tab.py` | `StationTab`: signs the Pluraprint tab in to the station pages and steers them |
+| `ui/` | The panel page (a renderer for the view model) and the tab's launcher page |
 
 Everything except `plugin.py` and `orca_host.py` runs without Orca, which is how the test suite
 covers the behavior.
@@ -71,6 +72,22 @@ under `_local/pluraprint/`:
 `BundleStore.write()` builds the new folder beside the live one and swaps it in with renames, then
 asks Orca to reload the bundle. The manifest (what each preset is, its limits and availability) is
 saved in the plugin's storage folder so the slicing check and panel work while offline.
+
+## The Pluraprint tab
+
+Orca's tabs load a plugin's HTML, and links in them load in the same tab. The tab starts on the
+plugin's launcher page, which asks for a one-time sign-in link; the plugin gets one from Desktop
+(`POST /v1/station-page`) and the launcher replaces itself with it. The server signs the tab's
+browser in as the station and redirects to the station pages, which then run as in any kiosk.
+
+Orca injects its message bridge into every page the tab shows and doesn't say which page sent a
+message. So each launcher load carries a fresh random nonce, only a message with the current
+nonce gets a link, the link is posted with that nonce, and a launcher that has left can't ask
+again. A link is only followed when it is on the instance's own origin.
+
+Afterwards the plugin steers the station pages with two broadcasts they handle through
+`window.orca.onMessage`: open a job (after **Send to Pluraprint**) and reset (Desktop's idle
+reset). Orca has no API to bring a tab to the front, so the panel's result card points to it.
 
 ## Sending
 

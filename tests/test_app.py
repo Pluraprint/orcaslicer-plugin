@@ -24,6 +24,9 @@ from pluraprint_orcaslicer.contracts import (
     MatchingRequest,
     ProjectDeclaration,
     ProjectStatus,
+    StationHome,
+    StationJob,
+    StationPage,
 )
 from pluraprint_orcaslicer.http import HttpError, NetworkError, ProgressCallback
 from pluraprint_orcaslicer.launch import Launch
@@ -72,6 +75,7 @@ class FakeChannel(ChannelClient):
         self.reports: list[ChannelReport] = []
         self.report_error: Exception | None = None
         self.cleared = 0
+        self.station_targets: list[StationHome | StationJob] = []
 
     def session(self, after: int | None = None) -> ChannelSession:
         self.asked.append(after)
@@ -91,6 +95,13 @@ class FakeChannel(ChannelClient):
 
     def clear_person(self) -> None:
         self.cleared += 1
+
+    def station_page(self, target: StationHome | StationJob) -> StationPage:
+        self.station_targets.append(target)
+        return {
+            "url": "https://print.example.edu/station/sign-in?ticket=once",
+            "expiresAt": "2026-12-03T09:01:00Z",
+        }
 
 
 class FakeServer(ServerClient):
@@ -846,3 +857,83 @@ def test_stop_stops_the_worker(connected: Harness) -> None:
     connected.app.stop()
 
     assert connected.worker.stopped
+
+
+# -- The Pluraprint tab --------------------------------------------------------------------
+
+
+class TabRecorder:
+    def __init__(self) -> None:
+        self.messages: list[dict[str, Any]] = []
+
+    def post(self, message: dict[str, Any]) -> None:
+        self.messages.append(message)
+
+
+def nonce_of(html: str) -> str:
+    return html.split('data-nonce="', 1)[1].split('"', 1)[0]
+
+
+def test_the_tab_signs_in_once_desktop_answers(harness: Harness) -> None:
+    tab = TabRecorder()
+    harness.app.start()
+    harness.app.attach_tab(tab)
+    nonce = nonce_of(harness.app.tab_html())
+
+    harness.app.on_tab_message({"type": "ready", "nonce": nonce})
+    harness.worker.run()
+    assert tab.messages[-1]["status"] == "waiting"
+
+    harness.app.apply_session(harness.channel.current)
+    harness.worker.run()
+
+    assert harness.channel.station_targets == [{"kind": "home"}]
+    assert tab.messages[-1] == {
+        "type": "navigate",
+        "nonce": nonce,
+        "url": "https://print.example.edu/station/sign-in?ticket=once",
+    }
+
+
+def test_a_sent_job_opens_in_the_tab(connected: Harness, ready_status: ProjectStatus) -> None:
+    tab = TabRecorder()
+    connected.app.attach_tab(tab)
+    connected.server.uploads.append(ready_status)
+
+    connected.message("send")
+    connected.worker.settle()
+
+    assert {"type": "pluraprint.station.open", "target": {"kind": "job", "jobId": 1042}} in (
+        tab.messages
+    )
+    hint = connected.panel.last_state["send"]["result"]["hint"]
+    assert hint == "Finish it in the Pluraprint tab: owner, colors and approval."
+
+
+def test_a_desktop_reset_sends_the_tab_home(connected: Harness) -> None:
+    tab = TabRecorder()
+    connected.app.attach_tab(tab)
+    connected.server.matchings.append({"printers": 3, "message": None})
+
+    connected.app.apply_session(changed(connected.channel.current, resets=1))
+
+    assert {"type": "pluraprint.station.reset"} in tab.messages
+
+
+def test_a_detached_tab_hears_nothing(connected: Harness) -> None:
+    tab = TabRecorder()
+    connected.app.attach_tab(tab)
+    connected.app.detach_tab()
+    connected.app.stop()
+
+    assert not connected.app.state.station_tab
+    assert all(m["type"] == "status" for m in tab.messages)
+
+
+def test_an_unconnected_orca_tab_explains(host: FakeHost, harness: Harness) -> None:
+    (host.storage_dir() / LAUNCH_FILE).unlink()
+    tab = TabRecorder()
+    harness.app.attach_tab(tab)
+    harness.app.start()
+
+    assert tab.messages[-1]["status"] == "unavailable"

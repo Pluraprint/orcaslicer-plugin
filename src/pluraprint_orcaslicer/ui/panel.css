@@ -394,6 +394,11 @@ button:focus-visible {
   font-weight: 650;
 }
 
+.result-hint {
+  margin: 0;
+  color: var(--fg);
+}
+
 .facts {
   margin: 0;
   display: grid;

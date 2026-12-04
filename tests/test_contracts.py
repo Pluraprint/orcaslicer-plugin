@@ -35,9 +35,22 @@ def test_schema_rejects_a_damaged_sample() -> None:
     assert schema_errors("Bundle", bundle) != []
 
 
-@pytest.mark.parametrize("definition", sorted(SCHEMA["$defs"]))
+OBJECTS = sorted(name for name, schema in SCHEMA["$defs"].items() if "properties" in schema)
+
+
+@pytest.mark.parametrize("definition", OBJECTS)
 def test_contract_fields_match_schema(definition: str) -> None:
     typed_dict: Any = getattr(contracts, definition)
     properties = set(SCHEMA["$defs"][definition]["properties"])
 
     assert set(typed_dict.__annotations__) == properties
+
+
+def test_unions_are_published() -> None:
+    message = SCHEMA["$defs"]["TabMessage"]
+
+    assert {"pluraprint.station.open", "pluraprint.station.reset"} == {
+        variant["properties"]["type"]["const"] for variant in message["oneOf"]
+    }
+    assert schema_errors("TabMessage", {"type": "pluraprint.station.reset"}) == []
+    assert schema_errors("StationPageRequest", {"target": {"kind": "job", "jobId": 7}}) == []

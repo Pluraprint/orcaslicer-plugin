@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-nonce="__PLURAPRINT_NONCE__">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- The launcher talks only to the plugin, then hands the tab to Pluraprint's station pages. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>Pluraprint</title>
+    <style>
+      /*! panel.css */
+    </style>
+    <style>
+      /*! tab.css */
+    </style>
+  </head>
+  <body class="tab">
+    <main class="launcher" aria-live="polite">
+      <svg class="mark launcher-mark" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <rect x="1.5" y="1.5" width="13" height="13" rx="3.5" />
+        <path d="M5.5 11.5v-7h3a2.25 2.25 0 0 1 0 4.5h-3" />
+      </svg>
+      <h1 class="launcher-title" id="title">Opening Pluraprint…</h1>
+      <p class="launcher-text" id="text"></p>
+      <div class="progress indeterminate launcher-progress" id="progress" aria-hidden="true">
+        <div class="progress-bar"></div>
+      </div>
+      <button type="button" class="secondary" id="retry" hidden>Try again</button>
+    </main>
+    <script>
+      /*! tab.js */
+    </script>
+  </body>
+</html>

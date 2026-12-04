@@ -273,7 +273,16 @@ def test_result_card(ready: State, ready_status: ProjectStatus) -> None:
             {"label": "Cost", "value": "1.17 USD"},
             {"label": "Prints on", "value": "Bambu Lab X1 Carbon, Original Prusa MK4"},
         ],
+        "hint": None,
     }
+
+
+def test_result_card_points_to_the_tab(ready: State, ready_status: ProjectStatus) -> None:
+    state = replace(ready, station_tab=True, send=SendState("ready", result=ready_status["result"]))
+
+    assert view(state)["send"]["result"]["hint"] == (
+        "Finish it in the Pluraprint tab: owner, colors and approval."
+    )
 
 
 def test_result_card_leaves_out_unknown_facts(ready: State) -> None:

@@ -92,6 +92,36 @@ class ChannelReport(TypedDict):
     problems: list[str]
 
 
+class StationHome(TypedDict):
+    kind: Literal["home"]
+
+
+class StationJob(TypedDict):
+    kind: Literal["job"]
+    jobId: int
+
+
+class StationPageRequest(TypedDict):
+    target: StationHome | StationJob
+
+
+class StationPage(TypedDict):
+    url: str
+    expiresAt: str
+
+
+class TabOpen(TypedDict):
+    type: Literal["pluraprint.station.open"]
+    target: StationHome | StationJob
+
+
+class TabReset(TypedDict):
+    type: Literal["pluraprint.station.reset"]
+
+
+type TabMessage = TabOpen | TabReset
+
+
 class BundleOrca(TypedDict):
     version: str
     profilesDigest: str

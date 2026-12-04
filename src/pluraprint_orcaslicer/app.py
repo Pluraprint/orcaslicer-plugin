@@ -44,6 +44,7 @@ from pluraprint_orcaslicer.launch import Launch, LaunchError, launch_path, read_
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import SELECTION_KEYS, Selection
 from pluraprint_orcaslicer.state import SendState, State, SyncState, blockers, view
+from pluraprint_orcaslicer.tab import Connection, StationTab, TabHandle
 from pluraprint_orcaslicer.tls import create_ssl_context
 from pluraprint_orcaslicer.ui import panel_html
 from pluraprint_orcaslicer.worker import Worker
@@ -95,6 +96,7 @@ class App:
         self._matching_key: tuple[Any, ...] | None = None
         self._last_report: ChannelReport | None = None
         self._token_lock = threading.Lock()
+        self._tab = StationTab(self._worker.submit)
 
     # -- Lifecycle ------------------------------------------------------------------------
 
@@ -118,7 +120,25 @@ class App:
 
     def stop(self) -> None:
         self._stopped.set()
+        self._tab.detach()
         self._worker.stop()
+
+    # -- Tab (UI thread, except attach and detach) ----------------------------------------
+
+    def attach_tab(self, handle: TabHandle) -> None:
+        """The Pluraprint tab's capability loaded; it shows station pages once connected."""
+        self._tab.attach(handle)
+        self._update(station_tab=True)
+
+    def detach_tab(self) -> None:
+        self._tab.detach()
+        self._update(station_tab=False)
+
+    def tab_html(self) -> str:
+        return self._tab.html()
+
+    def on_tab_message(self, message: Any) -> None:
+        self._tab.on_message(message)
 
     def open_panel(self) -> None:
         with self._lock:
@@ -321,6 +341,7 @@ class App:
                 self._update(send=SendState("ready", message=status.get("message"), result=result))
                 if result is not None:
                     self._host.notify("info", f"Sent to Pluraprint as job #{result['jobId']}.")
+                    self._tab.open({"kind": "job", "jobId": result["jobId"]})
             case "failed":
                 message = status.get("message") or "Pluraprint couldn't slice this project."
                 self._update(send=SendState("failed", message=message))
@@ -388,8 +409,10 @@ class App:
     def apply_session(self, session: ChannelSession) -> None:
         previous = self._state.session
         changes: dict[str, Any] = {"session": session, "channel_error": None}
-        if previous is not None and session["resets"] != previous["resets"]:
+        reset = previous is not None and session["resets"] != previous["resets"]
+        if reset:
             changes.update(send=SendState(), matching=None)
+            self._tab.reset()
         self._update(**changes)
         if "matching" in changes:
             self._rematch()
@@ -566,7 +589,18 @@ class App:
     def _update(self, **changes: Any) -> None:
         with self._lock:
             self._state = replace(self._state, **changes)
+            state = self._state
+        self._tab.set_connection(self._tab_connection(state))
         self._render()
+
+    def _tab_connection(self, state: State) -> Connection:
+        if state.launch is None:
+            return Connection(
+                None, None, "unavailable", state.launch_error or "Open OrcaSlicer from Pluraprint."
+            )
+        if not state.connected:
+            return Connection(None, None, "waiting", state.channel_error)
+        return Connection(self._channel, state.launch.origin)
 
     def _render(self, *, force: bool = False) -> None:
         rendered = view(self._state)

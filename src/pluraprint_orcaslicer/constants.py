@@ -20,6 +20,8 @@ BUNDLE_NAME_PREFIX: Final = f"_local/{BUNDLE_ID}/"
 #: Capability names, as OrcaSlicer shows them and presets reference them.
 PANEL_CAPABILITY: Final = "Pluraprint"
 CHECK_CAPABILITY: Final = "Pluraprint slicing check"
+#: The tab's label in Orca. Capability names are unique per type, so it can match the panel's.
+TAB_CAPABILITY: Final = "Pluraprint"
 
 #: What a Pluraprint process preset stores so Orca runs the slicing check.
 CHECK_REFERENCE: Final = f"{PLUGIN_KEY};;{CHECK_CAPABILITY}"
