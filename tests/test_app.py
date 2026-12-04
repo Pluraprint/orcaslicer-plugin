@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from pluraprint_orcaslicer.api import BundleAnswer, ServerClient
+from pluraprint_orcaslicer.api import BundleAnswer, Rendering, ServerClient
 from pluraprint_orcaslicer.app import FOLLOW_SECONDS, App
 from pluraprint_orcaslicer.bundle import BundleStore, render
 from pluraprint_orcaslicer.channel import ChannelClient
@@ -29,7 +29,7 @@ from pluraprint_orcaslicer.contracts import (
     StationPage,
 )
 from pluraprint_orcaslicer.http import HttpError, NetworkError, ProgressCallback
-from pluraprint_orcaslicer.launch import Launch
+from pluraprint_orcaslicer.launch import Launch, parse_launch
 from pluraprint_orcaslicer.selection import Selection
 from pluraprint_orcaslicer.state import SendState
 from pluraprint_orcaslicer.ui import panel_html
@@ -114,6 +114,7 @@ class FakeServer(ServerClient):
         self.uploads: list[ProjectStatus | Exception] = []
         self.statuses: list[ProjectStatus | Exception] = []
         self.bundle_requests: list[tuple[str | None, str | None]] = []
+        self.renderings: list[str | None] = []
         self.matching_requests: list[MatchingRequest] = []
         self.uploaded: list[tuple[bytes, ProjectDeclaration]] = []
         self.polled: list[str] = []
@@ -124,8 +125,14 @@ class FakeServer(ServerClient):
     def token(self, refresh: bool = False) -> str:
         return self._token(refresh)
 
-    def bundle(self, etag: str | None, orca_version: str | None = None) -> BundleAnswer:
+    def bundle(
+        self,
+        etag: str | None,
+        orca_version: str | None = None,
+        rendering: Rendering | None = None,
+    ) -> BundleAnswer:
         self.bundle_requests.append((etag, orca_version))
+        self.renderings.append(rendering)
         return take(self.bundles)
 
     def matching(self, request: MatchingRequest) -> Matching:
@@ -390,6 +397,58 @@ def test_a_failed_sync_is_shown_and_retried(harness: Harness) -> None:
 
     assert harness.app.state.sync.status == "synced"
     assert harness.app.state.manifest is not None
+
+
+def test_a_managed_kiosk_takes_presets_as_the_server_renders_them(connected: Harness) -> None:
+    assert connected.server.renderings == [None]
+
+
+def test_a_connected_orca_asks_for_flattened_presets(
+    host: FakeHost,
+    launch_doc: dict[str, Any],
+    session_doc: ChannelSession,
+    bundle_doc: Bundle,
+) -> None:
+    launch_doc = {**launch_doc, "mode": "connected"}
+    storage = host.storage_dir()
+    storage.mkdir(parents=True)
+    (storage / LAUNCH_FILE).write_text(json.dumps(launch_doc), encoding="utf-8")
+    host.selection = selection()
+    harness = make_harness(host, parse_launch(launch_doc), session_doc, bundle_doc)
+
+    harness.connect()
+
+    assert harness.server.renderings == ["flattened"]
+
+
+def test_print_settings_not_ready_waits_as_asked(harness: Harness) -> None:
+    harness.server.bundles.append(
+        HttpError(503, "print_settings_unavailable", "Not ready.", retry_after=45)
+    )
+    harness.app.start()
+    harness.message("ready")
+    harness.app.apply_session(harness.channel.current)
+    harness.worker.run_later()
+
+    assert harness.panel.last_state["notice"] == {
+        "tone": "critical",
+        "text": "Pluraprint is still preparing its print settings. Trying again shortly.",
+    }
+    assert [delay for delay, _ in harness.worker.later] == [45]
+
+
+def test_an_unsupported_orca_version_is_explained_and_retried_slowly(harness: Harness) -> None:
+    harness.server.bundles.append(HttpError(400, "orca_version_unsupported", "No."))
+    harness.app.start()
+    harness.message("ready")
+    harness.app.apply_session(harness.channel.current)
+    harness.worker.run_later()
+
+    assert harness.app.state.sync.message == (
+        "This Pluraprint server can't prepare presets for OrcaSlicer 2.5.3. "
+        "Ask your administrator to update Pluraprint."
+    )
+    assert [delay for delay, _ in harness.worker.later] == [120]
 
 
 @pytest.mark.parametrize(

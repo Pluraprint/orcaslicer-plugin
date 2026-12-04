@@ -9,7 +9,7 @@
   "presets": [
     {
       "kind": "machine",
-      "ref": "machine:x1c-04",
+      "ref": "machine:BAMBU_LAB_X1C:0.4",
       "name": "Bambu Lab X1C 0.4",
       "model": "Bambu Lab X1 Carbon",
       "nozzleDiameterMm": 0.4,
@@ -28,7 +28,7 @@
     },
     {
       "kind": "machine",
-      "ref": "machine:mk4-04",
+      "ref": "machine:PRUSA_MK4:0.4",
       "name": "Prusa MK4: 0.4",
       "model": "Original Prusa MK4",
       "nozzleDiameterMm": 0.4,
@@ -41,14 +41,14 @@
     },
     {
       "kind": "process",
-      "ref": "process:standard-020",
+      "ref": "quality:5:BAMBU_LAB_X1C:0.4",
       "name": "0.20mm Standard",
       "machines": [
-        "machine:x1c-04",
-        "machine:retired"
+        "machine:BAMBU_LAB_X1C:0.4",
+        "machine:RETIRED:0.4"
       ],
       "defaultOn": [
-        "machine:x1c-04"
+        "machine:BAMBU_LAB_X1C:0.4"
       ],
       "limits": [
         {
@@ -79,10 +79,10 @@
     },
     {
       "kind": "process",
-      "ref": "process:standard-020-mk4",
+      "ref": "quality:5:PRUSA_MK4:0.4",
       "name": "0.20mm Standard",
       "machines": [
-        "machine:mk4-04"
+        "machine:PRUSA_MK4:0.4"
       ],
       "defaultOn": [],
       "limits": [],
@@ -92,11 +92,11 @@
     },
     {
       "kind": "filament",
-      "ref": "filament:pla-red",
+      "ref": "material:7:color:13:BAMBU_LAB_X1C:0.4",
       "name": "PLA Red",
       "machines": [
-        "machine:x1c-04",
-        "machine:mk4-04"
+        "machine:BAMBU_LAB_X1C:0.4",
+        "machine:PRUSA_MK4:0.4"
       ],
       "material": {
         "id": 1,
@@ -127,10 +127,10 @@
     },
     {
       "kind": "filament",
-      "ref": "filament:petg-any",
+      "ref": "material:8:any:BAMBU_LAB_X1C:0.4",
       "name": "PETG Any color",
       "machines": [
-        "machine:x1c-04"
+        "machine:BAMBU_LAB_X1C:0.4"
       ],
       "material": {
         "id": 2,

@@ -61,9 +61,9 @@ def test_unparsable_filament_list_is_one_unknown_filament(manifest: Manifest) ->
 @pytest.mark.parametrize(
     ("ref", "code", "slot"),
     [
-        ("machine:x1c-04", "printer_unavailable", None),
-        ("process:standard-020", "process_unavailable", None),
-        ("filament:petg-any", "filament_unavailable", 2),
+        ("machine:BAMBU_LAB_X1C:0.4", "printer_unavailable", None),
+        ("quality:5:BAMBU_LAB_X1C:0.4", "process_unavailable", None),
+        ("material:8:any:BAMBU_LAB_X1C:0.4", "filament_unavailable", 2),
     ],
 )
 def test_unavailable_presets(manifest: Manifest, ref: str, code: str, slot: int | None) -> None:
@@ -74,7 +74,7 @@ def test_unavailable_presets(manifest: Manifest, ref: str, code: str, slot: int 
 
 
 def test_unavailable_reason_is_shown(manifest: Manifest) -> None:
-    found = problems(unavailable(manifest, "machine:x1c-04", "Retired for repairs."))
+    found = problems(unavailable(manifest, "machine:BAMBU_LAB_X1C:0.4", "Retired for repairs."))
 
     assert found[0].message == "Bambu Lab X1C 0.4 can't be used now. Retired for repairs."
 
@@ -155,7 +155,7 @@ def test_check_removed(manifest: Manifest) -> None:
 
 def test_problems_are_ordered_most_fundamental_first(manifest: Manifest) -> None:
     found = problems(
-        unavailable(manifest, "process:standard-020"),
+        unavailable(manifest, "quality:5:BAMBU_LAB_X1C:0.4"),
         printer_settings_id="Someone else's printer",
         filament_settings_id=f'"Generic PLA";"{full("PETG Any color")}"',
         filament_type="PLA;PLA",

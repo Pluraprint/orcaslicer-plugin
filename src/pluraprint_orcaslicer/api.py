@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, cast
-from urllib.parse import quote
+from typing import Final, Literal, cast
+from urllib.parse import quote, urlencode
 
 from pluraprint_orcaslicer.contracts import (
     Bundle,
+    BundleQuery,
     Matching,
     MatchingRequest,
     ProjectDeclaration,
@@ -28,7 +29,10 @@ MATCHING_PATH: Final = "/api/slicing/v1/orca/matching"
 PROJECTS_PATH: Final = "/api/slicing/v1/orca/projects"
 
 #: Error codes after which a fresh token is worth one more try.
-_TOKEN_CODES: Final = frozenset({"token_expired", "token_invalid"})
+_TOKEN_CODES: Final = frozenset({"token_expired", "token_missing", "token_invalid"})
+
+#: How the server renders presets: on Orca's stock profiles, or with every setting written out.
+Rendering = Literal["inheriting", "flattened"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,11 +55,25 @@ class ServerClient:
         self._token = token
         self._http = http
 
-    def bundle(self, etag: str | None, orca_version: str | None = None) -> BundleAnswer:
-        """The station's presets, rendered for ``orca_version`` when the server can."""
+    def bundle(
+        self,
+        etag: str | None,
+        orca_version: str | None = None,
+        rendering: Rendering | None = None,
+    ) -> BundleAnswer:
+        """The station's presets, rendered for ``orca_version`` when the server can.
+
+        ``rendering="flattened"`` asks for presets that don't rely on Orca's stock profiles,
+        for an Orca that Pluraprint Desktop didn't set up.
+        """
         headers = {"If-None-Match": etag} if etag else {}
-        query = f"?orcaVersion={quote(orca_version, safe='')}" if orca_version else ""
-        response = self._send("GET", BUNDLE_PATH + query, headers=headers)
+        query: BundleQuery = {}
+        if orca_version:
+            query["orcaVersion"] = orca_version
+        if rendering:
+            query["rendering"] = rendering
+        path = f"{BUNDLE_PATH}?{urlencode(query)}" if query else BUNDLE_PATH
+        response = self._send("GET", path, headers=headers)
         if response.status == 304:
             return BundleAnswer(bundle=None, etag=etag)
         return BundleAnswer(
@@ -115,3 +133,24 @@ class ServerClient:
                     refreshed = True
                     continue
                 raise
+
+
+def describe(error: HttpError, orca_version: str | None = None) -> str:
+    """One sentence for the panel about a refused request, by the server's stable code."""
+    match error.code:
+        case "orca_version_unsupported":
+            version = f"OrcaSlicer {orca_version}" if orca_version else "this OrcaSlicer"
+            return (
+                f"This Pluraprint server can't prepare presets for {version}. "
+                "Ask your administrator to update Pluraprint."
+            )
+        case "print_settings_unavailable":
+            return "Pluraprint is still preparing its print settings. Trying again shortly."
+        case "station_forbidden":
+            return "This kiosk isn't allowed to send from OrcaSlicer. Ask your administrator."
+        case "invalid_request":
+            return "Pluraprint couldn't read the plugin's request. Update Pluraprint Desktop."
+        case code if code in _TOKEN_CODES:
+            return "Pluraprint didn't accept this kiosk. Restart Pluraprint Desktop."
+        case _:
+            return error.message

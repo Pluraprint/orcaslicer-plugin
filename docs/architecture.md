@@ -59,7 +59,10 @@ with `ready`.
 ## Presets
 
 The server's bundle lists every preset this station may use, with Orca settings, the machines a
-process or filament suits, and setting limits. `bundle.render()` writes them as Orca user presets
+process or filament suits, and setting limits. The plugin asks for it with Orca's version and, in
+`connected` mode (an Orca that Desktop didn't set up), for `flattened` presets that don't rely on
+Orca's stock profiles. While the server is still preparing print settings it answers
+`print_settings_unavailable`, and the plugin retries after the `Retry-After` it gives. `bundle.render()` writes them as Orca user presets
 under `_local/pluraprint/`:
 
 - names are sanitized and made unique, and `compatible_printers` uses Orca's full

@@ -47,11 +47,11 @@ def test_declaration_matches_the_schema(
         "orca": {"version": "2.5.3"},
         "bundleRevision": "rev-2026-12-01",
         "projectSha256": SHA256,
-        "machine": "machine:x1c-04",
-        "process": "process:standard-020",
+        "machine": "machine:BAMBU_LAB_X1C:0.4",
+        "process": "quality:5:BAMBU_LAB_X1C:0.4",
         "filaments": [
-            {"slot": 1, "ref": "filament:pla-red", "color": None},
-            {"slot": 2, "ref": "filament:petg-any", "color": "#00AE42"},
+            {"slot": 1, "ref": "material:7:color:13:BAMBU_LAB_X1C:0.4", "color": None},
+            {"slot": 2, "ref": "material:8:any:BAMBU_LAB_X1C:0.4", "color": "#00AE42"},
         ],
         "tweaks": [],
         "plates": None,
@@ -90,7 +90,10 @@ def test_matching_request_matches_the_schema(
     request = matching_request(ready_selection, manifest)
 
     assert schema_errors("MatchingRequest", request) == []
-    assert (request["machine"], request["process"]) == ("machine:x1c-04", "process:standard-020")
+    assert (request["machine"], request["process"]) == (
+        "machine:BAMBU_LAB_X1C:0.4",
+        "quality:5:BAMBU_LAB_X1C:0.4",
+    )
 
 
 @pytest.mark.parametrize(

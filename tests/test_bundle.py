@@ -67,14 +67,14 @@ def test_render_uniquifies_names_ignoring_case(bundle_doc: Bundle) -> None:
 
 
 def test_render_records_what_orca_cannot(bundle_doc: Bundle, manifest: Manifest) -> None:
-    machine = preset(manifest, "machine", "machine:x1c-04")
-    process = preset(manifest, "process", "process:standard-020")
-    red = preset(manifest, "filament", "filament:pla-red")
-    petg = preset(manifest, "filament", "filament:petg-any")
+    machine = preset(manifest, "machine", "machine:BAMBU_LAB_X1C:0.4")
+    process = preset(manifest, "process", "quality:5:BAMBU_LAB_X1C:0.4")
+    red = preset(manifest, "filament", "material:7:color:13:BAMBU_LAB_X1C:0.4")
+    petg = preset(manifest, "filament", "material:8:any:BAMBU_LAB_X1C:0.4")
 
     assert machine.printers == 3
-    assert process.machines == ("machine:x1c-04", "machine:retired")
-    assert process.default_on == ("machine:x1c-04",)
+    assert process.machines == ("machine:BAMBU_LAB_X1C:0.4", "machine:RETIRED:0.4")
+    assert process.default_on == ("machine:BAMBU_LAB_X1C:0.4",)
     assert process.limits == (Limit("layer_height", "Layer height", 0.08, 0.28, None, "mm"),)
     assert red.material == "PLA"
     assert red.color == Color(name="Red", hex="#D32F2F")
@@ -144,7 +144,7 @@ def test_render_keeps_presets_in_use_as_tombstones(bundle_doc: Bundle) -> None:
     first = render(bundle_doc)
 
     second = render(
-        without(bundle_doc, "filament:pla-red"),
+        without(bundle_doc, "material:7:color:13:BAMBU_LAB_X1C:0.4"),
         previous=first.manifest,
         previous_files=first.files,
         in_use={full("PLA Red"), full("Bambu Lab X1C 0.4")},
@@ -162,19 +162,19 @@ def test_render_drops_removed_presets_not_in_use(bundle_doc: Bundle) -> None:
     first = render(bundle_doc)
 
     second = render(
-        without(bundle_doc, "filament:pla-red"),
+        without(bundle_doc, "material:7:color:13:BAMBU_LAB_X1C:0.4"),
         previous=first.manifest,
         previous_files=first.files,
         in_use={full("PETG Any color")},
     )
 
-    assert second.manifest.by_ref("filament", "filament:pla-red") is None
+    assert second.manifest.by_ref("filament", "material:7:color:13:BAMBU_LAB_X1C:0.4") is None
     assert "filament/PLA Red.json" not in second.files
 
 
 def test_tombstone_yields_to_a_new_preset_with_its_name(bundle_doc: Bundle) -> None:
     first = render(bundle_doc)
-    renamed = without(bundle_doc, "filament:pla-red")
+    renamed = without(bundle_doc, "material:7:color:13:BAMBU_LAB_X1C:0.4")
     renamed["presets"][-1]["name"] = "PLA Red"  # PETG now uses the old name.
 
     second = render(
@@ -182,7 +182,7 @@ def test_tombstone_yields_to_a_new_preset_with_its_name(bundle_doc: Bundle) -> N
     )
 
     (red,) = [p for p in second.manifest.presets if p.name == "PLA Red"]
-    assert red.ref == "filament:petg-any"
+    assert red.ref == "material:8:any:BAMBU_LAB_X1C:0.4"
     assert red.available
 
 
@@ -190,13 +190,13 @@ def test_tombstone_needs_its_previous_file(bundle_doc: Bundle) -> None:
     first = render(bundle_doc)
 
     second = render(
-        without(bundle_doc, "filament:pla-red"),
+        without(bundle_doc, "material:7:color:13:BAMBU_LAB_X1C:0.4"),
         previous=first.manifest,
         previous_files={},
         in_use={full("PLA Red")},
     )
 
-    assert second.manifest.by_ref("filament", "filament:pla-red") is None
+    assert second.manifest.by_ref("filament", "material:7:color:13:BAMBU_LAB_X1C:0.4") is None
 
 
 def test_manifest_finds_presets_by_name_and_ref(manifest: Manifest) -> None:
@@ -207,8 +207,11 @@ def test_manifest_finds_presets_by_name_and_ref(manifest: Manifest) -> None:
     assert manifest.find("machine", full("PLA Red")) is None
     assert manifest.find("filament", "Generic PLA") is None
     assert manifest.find("filament", None) is None
-    assert manifest.by_ref("filament", "filament:pla-red") is red
-    assert [p.ref for p in manifest.of_kind("machine")] == ["machine:x1c-04", "machine:mk4-04"]
+    assert manifest.by_ref("filament", "material:7:color:13:BAMBU_LAB_X1C:0.4") is red
+    assert [p.ref for p in manifest.of_kind("machine")] == [
+        "machine:BAMBU_LAB_X1C:0.4",
+        "machine:PRUSA_MK4:0.4",
+    ]
     assert preset_file(red) == "filament/PLA Red.json"
 
 
@@ -236,7 +239,7 @@ def test_store_swap_leaves_no_staging_or_temporary_files(
     store: BundleStore, bundle_doc: Bundle, tmp_path: Path
 ) -> None:
     store.write(render(bundle_doc))
-    store.write(render(without(bundle_doc, "filament:pla-red")))
+    store.write(render(without(bundle_doc, "material:7:color:13:BAMBU_LAB_X1C:0.4")))
 
     storage = tmp_path / "storage"
     assert sorted(p.name for p in storage.iterdir()) == ["manifest.json"]
@@ -262,7 +265,7 @@ def test_store_restores_the_old_bundle_when_the_swap_fails(
     monkeypatch.setattr(Path, "rename", refuse_staging)
 
     with pytest.raises(PermissionError):
-        store.write(render(without(bundle_doc, "filament:pla-red")))
+        store.write(render(without(bundle_doc, "material:7:color:13:BAMBU_LAB_X1C:0.4")))
 
     assert (store.bundle_dir / "filament" / "PLA Red.json").is_file()
     loaded = store.load_manifest()

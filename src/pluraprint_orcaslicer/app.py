@@ -27,7 +27,7 @@ from typing import Any, Final, cast
 
 from pluraprint_orcaslicer import declaration as declarations
 from pluraprint_orcaslicer.__about__ import __version__
-from pluraprint_orcaslicer.api import ServerClient
+from pluraprint_orcaslicer.api import ServerClient, describe
 from pluraprint_orcaslicer.bundle import BundleStore, render
 from pluraprint_orcaslicer.channel import ChannelClient
 from pluraprint_orcaslicer.check import Problem, check
@@ -59,6 +59,8 @@ FOLLOW_SECONDS: Final = 15 * 60
 SYNC_QUIET_SECONDS: Final = 0.5
 MATCHING_QUIET_SECONDS: Final = 0.4
 MAX_BACKOFF_SECONDS: Final = 30.0
+#: When the server is still preparing print settings and doesn't say how long to wait.
+SETTINGS_RETRY_SECONDS: Final = 30.0
 #: Notify about Orca's own Print and Send, which Pluraprint refuses.
 _PRINT_EVENTS: Final = frozenset({"UploadStarted", "PrintJobStarted", "SendJobStarted"})
 
@@ -313,7 +315,7 @@ class App:
             self._update(send=SendState("failed", message=str(error)))
             return
         except HttpError as error:
-            self._update(send=SendState("failed", message=error.message))
+            self._update(send=SendState("failed", message=describe(error, orca_version)))
             return
         except NetworkError as error:
             self._update(send=SendState("failed", message=f"Couldn't reach Pluraprint. {error}"))
@@ -366,7 +368,7 @@ class App:
         try:
             status = server.project(project_id)
         except HttpError as error:
-            self._update(send=SendState("failed", message=error.message))
+            self._update(send=SendState("failed", message=describe(error)))
             return
         except NetworkError:
             if self._clock() < deadline:
@@ -495,7 +497,10 @@ class App:
             return
         self._update(sync=replace(self._state.sync, status="syncing"))
         try:
-            answer = server.bundle(self._etag, self._state.orca_version)
+            launch = self._state.launch
+            # An Orca that Desktop didn't set up may not have the stock profiles presets inherit.
+            rendering = "flattened" if launch is not None and launch.mode == "connected" else None
+            answer = server.bundle(self._etag, self._state.orca_version, rendering)
             if answer.bundle is not None:
                 bundle = answer.bundle
                 if bundle.get("protocol") != PROTOCOL:
@@ -527,10 +532,17 @@ class App:
                 # Availability may have changed even when the selection didn't.
                 self._rematch()
         except (_SyncError, HttpError, NetworkError) as error:
-            message = error.message if isinstance(error, HttpError) else str(error)
             self._sync_failures += 1
-            self._update(sync=SyncState("failed", message, self._state.sync.checked_at))
             retry = min(2.0**self._sync_failures, MAX_BACKOFF_SECONDS * 4)
+            if isinstance(error, HttpError):
+                message = describe(error, self._state.orca_version)
+                if error.code == "print_settings_unavailable":
+                    retry = min(max(error.retry_after or SETTINGS_RETRY_SECONDS, 1.0), 600.0)
+                elif error.code == "orca_version_unsupported":
+                    retry = MAX_BACKOFF_SECONDS * 4
+            else:
+                message = str(error)
+            self._update(sync=SyncState("failed", message, self._state.sync.checked_at))
             self._schedule_sync(retry)
         except OSError as error:
             _log.exception("bundle.write_failed")

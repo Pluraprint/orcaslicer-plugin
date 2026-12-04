@@ -42,6 +42,8 @@ class HttpError(Exception):
     status: int
     code: str
     message: str
+    #: Seconds the server asked the plugin to wait before trying again (``Retry-After``).
+    retry_after: float | None = None
 
     def __str__(self) -> str:
         return f"HTTP {self.status} {self.code}: {self.message}"
@@ -213,7 +215,23 @@ def _http_error(error: urllib.error.HTTPError) -> HttpError:
             "The Pluraprint server sent the plugin elsewhere. "
             "Ask your administrator to check the server address."
         )
-    return HttpError(status=error.code, code=code, message=message)
+    return HttpError(
+        status=error.code,
+        code=code,
+        message=message,
+        retry_after=_retry_after(error.headers.get("Retry-After") if error.headers else None),
+    )
+
+
+def _retry_after(value: str | None) -> float | None:
+    """``Retry-After`` in seconds; the HTTP-date form is ignored."""
+    if not value:
+        return None
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
 
 
 def _status_sentence(status: int) -> str:
