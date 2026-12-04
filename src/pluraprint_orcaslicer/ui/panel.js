@@ -167,6 +167,9 @@
         facts.appendChild(element("dt", null, fact.label));
         facts.appendChild(element("dd", null, fact.value));
       });
+      var hint = byId("result-hint");
+      hint.textContent = send.result.hint || "";
+      hint.hidden = !send.result.hint;
     }
   }
 

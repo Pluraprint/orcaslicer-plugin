@@ -7,6 +7,7 @@ from enum import Enum
 from typing import Any, TypeVar
 
 from . import host as host
+from . import pages as pages
 from . import script as script
 from . import slicing as slicing
 

@@ -6,7 +6,8 @@ organization's printers, materials and print qualities already loaded.
 The plugin adds a **Pluraprint** panel beside Orca's 3D view. It shows who is sending, which
 Pluraprint printer, process and filaments are selected, and how many printers at your site can
 take the job. **Send to Pluraprint** stays disabled, with the reason, until the job is one
-Pluraprint would accept.
+Pluraprint would accept. A **Pluraprint** tab after Orca's own shows your station's Pluraprint
+pages: requests, jobs, and the job you just sent, ready for its owner, colors and approval.
 
 > [!NOTE]
 > The plugin is in early development and speaks a draft protocol. It needs a Pluraprint server
@@ -24,7 +25,9 @@ Pluraprint would accept.
   a declaration of the selected presets and any settings you changed. Pluraprint slices it again
   on the server, so the estimate you see is the one the print will use.
 - **Follows the job.** The panel shows uploading and slicing progress, then the job number, print
-  time, material and cost.
+  time, material and cost, and the tab opens the job's page.
+- **Brings the station pages into Orca.** Desktop signs the tab in with a one-time link, so the
+  tab never holds a password or a lasting key.
 
 ## Requirements
 
@@ -40,8 +43,9 @@ Desktop installs and updates the plugin; you don't install it from Orca's Plugin
 ## Privacy and network use
 
 The plugin talks to two places: Pluraprint Desktop on `127.0.0.1`, and the Pluraprint server
-your organization runs. It sends the project you choose to send, the selected presets, Orca's
-version and the plugin's own status. It sends nothing to anyone else, and has no analytics.
+your organization runs, whose station pages the tab shows. It sends the project you choose to
+send, the selected presets, Orca's version and the plugin's own status. It sends nothing to
+anyone else, and has no analytics.
 
 ## Development
 

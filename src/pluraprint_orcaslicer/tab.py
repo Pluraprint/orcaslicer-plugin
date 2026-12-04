@@ -1,0 +1,233 @@
+"""The Pluraprint tab: the instance's station pages inside OrcaSlicer.
+
+Orca gives a plugin tab an HTML string and a message bridge. The plugin's page is a launcher:
+it asks Desktop for a one-time sign-in link and replaces itself with Pluraprint's station
+pages. From then on the tab shows the server's own pages, which the plugin steers only with
+``TabMessage`` broadcasts those pages handle.
+
+Orca injects the same bridge into every page the tab shows, including one a link leads to, and
+does not say which page sent a message. So the launcher proves itself with a nonce generated for
+each load, and only a request carrying the current nonce mints a sign-in link. The link is
+posted with that nonce, used once, and expires within a minute.
+"""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import secrets
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol, cast
+from urllib.parse import urlsplit
+
+from pluraprint_orcaslicer.channel import ChannelClient
+from pluraprint_orcaslicer.contracts import StationHome, StationJob
+from pluraprint_orcaslicer.http import HttpError, NetworkError
+from pluraprint_orcaslicer.ui import tab_html
+
+_log = logging.getLogger(__name__)
+
+StationTarget = StationHome | StationJob
+TabStatus = Literal["waiting", "unavailable", "opening", "failed"]
+HOME: StationHome = {"kind": "home"}
+
+
+class TabHandle(Protocol):
+    def post(self, message: dict[str, Any]) -> None:
+        """Send a message to whatever page the tab shows. Safe from any thread."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class Connection:
+    """How to sign the tab in, or why it can't be."""
+
+    channel: ChannelClient | None
+    origin: str | None
+    status: TabStatus = "waiting"
+    message: str | None = None
+
+    @property
+    def ready(self) -> bool:
+        return self.channel is not None and self.origin is not None
+
+
+class StationTab:
+    def __init__(
+        self,
+        submit: Callable[[Callable[[], None]], None],
+        *,
+        make_nonce: Callable[[], str] = lambda: secrets.token_urlsafe(24),
+    ) -> None:
+        self._submit = submit
+        self._make_nonce = make_nonce
+        self._lock = threading.Lock()
+        self._handle: TabHandle | None = None
+        self._connection = Connection(None, None)
+        #: The current launcher's nonce; None once it has been sent away.
+        self._nonce: str | None = None
+        #: The launcher asked to be signed in.
+        self._wanted = False
+        self._signing = False
+        self._target: StationTarget = HOME
+        self._status: tuple[TabStatus, str | None] = ("waiting", None)
+
+    @property
+    def attached(self) -> bool:
+        return self._handle is not None
+
+    def attach(self, handle: TabHandle) -> None:
+        with self._lock:
+            self._handle = handle
+
+    def detach(self) -> None:
+        with self._lock:
+            self._handle = None
+            self._nonce = None
+            self._wanted = False
+
+    # -- Orca's UI thread ---------------------------------------------------------------
+
+    def html(self) -> str:
+        """A new launcher page. Orca asks for it whenever the tab loads the plugin's page."""
+        nonce = self._make_nonce()
+        with self._lock:
+            self._nonce = nonce
+            self._wanted = False
+        return tab_html(nonce)
+
+    def on_message(self, message: Any) -> None:
+        if not isinstance(message, dict):
+            return
+        data = cast("dict[str, object]", message)
+        nonce = data.get("nonce")
+        with self._lock:
+            current = self._nonce
+            if (
+                not isinstance(nonce, str)
+                or current is None
+                or not hmac.compare_digest(nonce, current)
+            ):
+                _log.debug("tab.message_ignored")
+                return
+            if data.get("type") not in ("ready", "retry"):
+                return
+            self._wanted = True
+        self._post_status()
+        self._try_sign_in()
+
+    # -- Any thread -----------------------------------------------------------------------
+
+    def set_connection(self, connection: Connection) -> None:
+        with self._lock:
+            if connection == self._connection:
+                return
+            self._connection = connection
+        self._post_status()
+        self._try_sign_in()
+
+    def open(self, target: StationTarget) -> None:
+        """Show ``target``: the launcher signs in to it, and station pages go to it."""
+        with self._lock:
+            self._target = target
+            launcher = self._nonce is not None
+            if launcher:
+                self._wanted = True
+        self._post({"type": "pluraprint.station.open", "target": target})
+        if launcher:
+            self._try_sign_in()
+
+    def reset(self) -> None:
+        """Desktop's idle reset: station pages forget the person and go home."""
+        with self._lock:
+            self._target = HOME
+        self._post({"type": "pluraprint.station.reset"})
+
+    # -- Signing in -----------------------------------------------------------------------
+
+    def _try_sign_in(self) -> None:
+        with self._lock:
+            connection = self._connection
+            if not self._wanted or self._nonce is None or self._signing or not connection.ready:
+                return
+            self._signing = True
+            nonce, target = self._nonce, self._target
+            self._status = ("opening", None)
+        self._post_status()
+        self._submit(lambda: self._sign_in(connection, nonce, target))
+
+    def _sign_in(self, connection: Connection, nonce: str, target: StationTarget) -> None:
+        channel, origin = connection.channel, connection.origin
+        assert channel is not None
+        assert origin is not None
+        url: str | None = None
+        failure: str | None = None
+        try:
+            url = channel.station_page(target)["url"]
+        except HttpError as error:
+            failure = error.message
+        except NetworkError:
+            failure = "Can't reach Pluraprint Desktop. Is it running?"
+        except (KeyError, TypeError):
+            failure = "Pluraprint Desktop sent an answer this plugin can't read."
+        if url is not None and not _same_origin(url, origin):
+            _log.warning("tab.foreign_link")
+            url, failure = None, "Pluraprint Desktop sent a link to another server."
+
+        with self._lock:
+            self._signing = False
+            stale = nonce != self._nonce
+            if not stale:
+                self._wanted = False
+                if url is not None:
+                    self._nonce = None
+                self._status = ("failed", failure) if failure else ("opening", None)
+        if stale:
+            # The launcher reloaded while this was in flight; serve the new one.
+            self._try_sign_in()
+            return
+        if url is not None:
+            self._post({"type": "navigate", "nonce": nonce, "url": url})
+        else:
+            self._post_status()
+
+    # -- Posting --------------------------------------------------------------------------
+
+    def _post_status(self) -> None:
+        with self._lock:
+            connection = self._connection
+            if self._signing:
+                status, message = "opening", None
+            elif not connection.ready:
+                status, message = connection.status, connection.message
+                self._status = (status, message)
+            else:
+                status, message = self._status
+                if status != "failed":
+                    status, message = "opening", None
+        self._post({"type": "status", "status": status, "message": message})
+
+    def _post(self, message: dict[str, Any]) -> None:
+        handle = self._handle
+        if handle is None:
+            return
+        try:
+            handle.post(message)
+        except Exception:  # noqa: BLE001 - a closing tab must not break the caller.
+            _log.debug("tab.post_failed", exc_info=True)
+
+
+def _same_origin(url: str, origin: str) -> bool:
+    try:
+        parts, expected = urlsplit(url), urlsplit(origin)
+        return (
+            parts.scheme in ("https", "http")
+            and parts.scheme == expected.scheme
+            and parts.hostname == expected.hostname
+            and parts.port == expected.port
+            and "@" not in parts.netloc
+        )
+    except ValueError:
+        return False

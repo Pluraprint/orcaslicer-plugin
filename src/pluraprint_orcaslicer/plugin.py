@@ -1,8 +1,10 @@
-"""The plugin as OrcaSlicer loads it: one package class and two capabilities.
+"""The plugin as OrcaSlicer loads it: one package class and three capabilities.
 
 - **Pluraprint** (a Script capability) owns the app. Orca calls its ``on_load`` when the
   plugin loads, which opens the Pluraprint panel; running it from Orca's plugin menu brings
   a closed panel back.
+- **Pluraprint** (a Pages capability) is the tab after Orca's own, showing Pluraprint's station
+  pages once Desktop has signed it in.
 - **Pluraprint slicing check** (a SlicingPipeline capability) runs inside every slice whose
   process preset names it, which every Pluraprint process preset does, and fails a slice
   Pluraprint would refuse.
@@ -25,8 +27,10 @@ from pluraprint_orcaslicer.constants import (
     LAUNCH_FILE,
     LAUNCH_FILE_ENV,
     PANEL_CAPABILITY,
+    TAB_CAPABILITY,
 )
 from pluraprint_orcaslicer.orca_host import OrcaHost
+from pluraprint_orcaslicer.ui import tab_icon
 
 _log = logging.getLogger(__name__)
 
@@ -39,10 +43,7 @@ class PluraprintPanel(orca.script.ScriptPluginCapabilityBase):
         return PANEL_CAPABILITY
 
     def on_load(self) -> None:
-        global _app  # noqa: PLW0603 - Orca creates capabilities; they share the app.
-        if _app is None:
-            _app = App(OrcaHost(__file__))
-            _app.start()
+        _ensure_app()
 
     def on_unload(self) -> None:
         global _app  # noqa: PLW0603
@@ -61,6 +62,36 @@ class PluraprintPanel(orca.script.ScriptPluginCapabilityBase):
     def on_lifecycle_event(self, event: Any, context: Any) -> None:
         if _app is not None:
             _app.on_lifecycle(str(getattr(event, "name", event)))
+
+
+class _TabHandle:
+    def __init__(self, capability: orca.pages.PagesPluginCapabilityBase) -> None:
+        self._capability = capability
+
+    def post(self, message: dict[str, Any]) -> None:
+        self._capability.post_message(message)
+
+
+class PluraprintTab(orca.pages.PagesPluginCapabilityBase):
+    def get_name(self) -> str:
+        return TAB_CAPABILITY
+
+    def get_icon(self) -> str:
+        return str(tab_icon())
+
+    def on_load(self) -> None:
+        _ensure_app().attach_tab(_TabHandle(self))
+
+    def on_unload(self) -> None:
+        if _app is not None:
+            _app.detach_tab()
+
+    def get_ui(self) -> str:
+        return _ensure_app().tab_html()
+
+    def on_message(self, message: Any) -> None:
+        if _app is not None:
+            _app.on_tab_message(message)
 
 
 class PluraprintSlicingCheck(orca.slicing.SlicingPipelineCapabilityBase):
@@ -90,7 +121,17 @@ class Pluraprint(orca.base):
     def register_capabilities(self) -> None:
         orca.request_permissions(threading=True, network=_network_grants())
         orca.register_capability(PluraprintPanel)
+        orca.register_capability(PluraprintTab)
         orca.register_capability(PluraprintSlicingCheck)
+
+
+def _ensure_app() -> App:
+    """The shared app; whichever capability Orca loads first starts it."""
+    global _app  # noqa: PLW0603 - Orca creates capabilities; they share the app.
+    if _app is None:
+        _app = App(OrcaHost(__file__))
+        _app.start()
+    return _app
 
 
 def _network_grants() -> list[str]:

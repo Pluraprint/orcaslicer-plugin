@@ -10,13 +10,20 @@ from __future__ import annotations
 
 from typing import Final, cast
 
-from pluraprint_orcaslicer.contracts import ChannelReport, ChannelSession
+from pluraprint_orcaslicer.contracts import (
+    ChannelReport,
+    ChannelSession,
+    StationHome,
+    StationJob,
+    StationPage,
+)
 from pluraprint_orcaslicer.http import HttpClient
 from pluraprint_orcaslicer.launch import Launch
 
 SESSION_PATH: Final = "/v1/session"
 REPORT_PATH: Final = "/v1/report"
 CLEAR_PERSON_PATH: Final = "/v1/person/clear"
+STATION_PAGE_PATH: Final = "/v1/station-page"
 
 #: Desktop holds a session request this long when nothing changes.
 LONG_POLL_SECONDS: Final = 25
@@ -60,3 +67,14 @@ class ChannelClient:
             json_body={},
             timeout=10,
         )
+
+    def station_page(self, target: StationHome | StationJob) -> StationPage:
+        """A one-time link that signs the Pluraprint tab in to a station page."""
+        response = self._http.request(
+            "POST",
+            f"{self._launch.channel_url}{STATION_PAGE_PATH}",
+            headers=self._headers,
+            json_body={"target": target},
+            timeout=15,
+        )
+        return cast("StationPage", response.json())
