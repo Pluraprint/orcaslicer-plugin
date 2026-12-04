@@ -6,10 +6,13 @@ OrcaSlicer's data directory.
 
 ## Installing and updating
 
-1. Copy the wheel to `orca_plugins/pluraprint.whl`. The file name is the plugin's key.
-2. Remove `orca_plugins/__whl_extracted__/pluraprint_orcaslicer/` if it exists. Orca extracts a
+Orca loads each plugin from its own folder under `orca_plugins/`, here `orca_plugins/pluraprint/`.
+
+1. Copy the wheel to `orca_plugins/pluraprint/pluraprint.whl`. The wheel's file name is the
+   plugin's key.
+2. Remove `orca_plugins/pluraprint/__whl_extracted__/pluraprint_orcaslicer/` if it exists. Orca extracts a
    wheel only when that folder is missing, so skipping this step keeps the old code running.
-3. Write the plugin's enablement and grants in `orca_plugins/.install_state.json` before Orca
+3. Write the plugin's enablement and grants in `orca_plugins/pluraprint/.install_state.json` before Orca
    starts. Orca denies a permission prompt raised off its UI thread, and the plugin asks from its
    load path, so the grants must already be there:
    - `threading`;

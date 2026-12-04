@@ -26,8 +26,10 @@ approval.
 - **Sends the whole project.** The editable 3MF, unsaved edits included, goes to Pluraprint with
   a declaration of the selected presets and any settings you changed. Pluraprint slices it again
   on the server, so the estimate you see is the one the print will use.
+  Pluraprint keeps its own printer settings, scripts and G-code, so changes to them keep
+  **Send to Pluraprint** disabled until you revert them.
 - **Follows the job.** The panel shows uploading and slicing progress, then the job number, print
-  time, material and cost, and a window opens on the job's page. The next job replaces it, and
+  time, material and, when Pluraprint gives one, cost, and a window opens on the job's page. The next job replaces it, and
   Desktop's idle reset closes it.
 - **Makes Orca's Print button send to Pluraprint (experimental).** As an OrcaSlicer printer
   agent, the plugin offers one virtual Pluraprint printer, and Orca's **Print** and **Send** hand

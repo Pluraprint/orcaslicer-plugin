@@ -23,7 +23,9 @@
         "printer_settings_id": "Server id",
         "post_process": [
           "/usr/bin/true"
-        ]
+        ],
+        "host_type": "octoprint",
+        "print_host": "https://print.example.edu/api/slicing/v1/orca/print-host"
       }
     },
     {
@@ -36,7 +38,9 @@
       "settings": {
         "nozzle_diameter": [
           "0.4"
-        ]
+        ],
+        "host_type": "octoprint",
+        "print_host": "https://print.example.edu/api/slicing/v1/orca/print-host"
       }
     },
     {

@@ -13,7 +13,14 @@ import pytest
 
 from pluraprint_orcaslicer.agent import Handoff
 from pluraprint_orcaslicer.api import BundleAnswer, Rendering, ServerClient
-from pluraprint_orcaslicer.app import FOLLOW_SECONDS, App
+from pluraprint_orcaslicer.app import (
+    BUSY_ATTEMPTS,
+    BUSY_RETRY_SECONDS,
+    BUSY_RETRYING,
+    FOLLOW_SECONDS,
+    MAX_BUSY_RETRY_SECONDS,
+    App,
+)
 from pluraprint_orcaslicer.bundle import BundleStore, render
 from pluraprint_orcaslicer.channel import ChannelClient
 from pluraprint_orcaslicer.constants import BUNDLE_ID, LAUNCH_FILE
@@ -31,7 +38,7 @@ from pluraprint_orcaslicer.contracts import (
 )
 from pluraprint_orcaslicer.http import HttpError, NetworkError, ProgressCallback
 from pluraprint_orcaslicer.launch import Launch, parse_launch
-from pluraprint_orcaslicer.selection import Selection
+from pluraprint_orcaslicer.selection import PresetEdits, Selection
 from pluraprint_orcaslicer.state import SendState
 from pluraprint_orcaslicer.ui import panel_html
 from tests.conftest import (
@@ -118,6 +125,7 @@ class FakeServer(ServerClient):
         self.renderings: list[str | None] = []
         self.matching_requests: list[MatchingRequest] = []
         self.uploaded: list[tuple[bytes, ProjectDeclaration]] = []
+        self.idempotency_keys: list[str] = []
         self.polled: list[str] = []
 
     def use_token(self, token: Callable[[bool], str]) -> None:
@@ -145,8 +153,11 @@ class FakeServer(ServerClient):
         project: Path,
         declaration: ProjectDeclaration,
         progress: ProgressCallback | None = None,
+        *,
+        idempotency_key: str,
     ) -> ProjectStatus:
         self.uploaded.append((project.read_bytes(), declaration))
+        self.idempotency_keys.append(idempotency_key)
         if progress is not None:
             for sent in (0, 100, 200):
                 progress(sent, 200)
@@ -657,6 +668,153 @@ def test_a_selection_that_cannot_be_declared_fails_the_send(connected: Harness) 
     assert connected.app.state.send == SendState("failed", message="Choose a Pluraprint filament.")
     assert connected.server.uploaded == []
     assert connected.outbox == []
+
+
+def busy(retry_after: float | None = 5) -> HttpError:
+    return HttpError(429, "busy", "Too many projects.", retry_after=retry_after)
+
+
+def test_each_send_has_its_own_idempotency_key(connected: Harness) -> None:
+    connected.server.uploads.extend([status("failed"), status("failed")])
+
+    for _ in range(2):
+        connected.message("send")
+        connected.worker.run()
+
+    first, second = connected.server.idempotency_keys
+    assert first != second
+    assert all(len(key) >= 32 and key.isascii() and key.isprintable() for key in (first, second))
+
+
+def test_a_busy_server_is_retried_with_the_same_key(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    connected.server.uploads.extend([busy(7), busy(None), ready_status])
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.app.state.send == SendState("uploading", message=BUSY_RETRYING)
+    assert connected.panel.last_state["summary"] == {"tone": "info", "text": BUSY_RETRYING}
+    assert connected.panel.last_state["send"]["enabled"] is False
+    assert len(connected.outbox) == 1
+
+    assert connected.worker.run_later() == [7]
+    assert connected.worker.run_later() == [BUSY_RETRY_SECONDS]
+
+    assert connected.app.state.send.phase == "ready"
+    first, *retries = connected.server.idempotency_keys
+    assert retries == [first, first]
+    assert [declaration for _, declaration in connected.server.uploaded[1:]] == [
+        connected.server.uploaded[0][1]
+    ] * 2
+    assert connected.outbox == []
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "delay"), [(0, 1.0), (3600, MAX_BUSY_RETRY_SECONDS), (2.5, 2.5)]
+)
+def test_busy_waits_within_bounds(connected: Harness, retry_after: float, delay: float) -> None:
+    connected.server.uploads.extend([busy(retry_after), status("failed")])
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.worker.run_later() == [delay]
+
+
+def test_a_busy_server_is_retried_a_bounded_number_of_times(connected: Harness) -> None:
+    connected.server.uploads.extend([busy() for _ in range(BUSY_ATTEMPTS)])
+
+    connected.message("send")
+    connected.worker.settle()
+
+    assert len(connected.server.uploaded) == BUSY_ATTEMPTS
+    assert connected.app.state.send == SendState(
+        "failed", message="Pluraprint is busy. Try again in a moment."
+    )
+    assert connected.outbox == []
+
+
+def test_a_reset_while_busy_drops_the_send(connected: Harness) -> None:
+    connected.server.uploads.append(busy())
+    connected.message("send")
+    connected.worker.run()
+
+    connected.app.apply_session(changed(connected.channel.current, resets=1))
+    connected.server.matchings.append({"printers": 3, "message": None})
+    connected.worker.settle()
+
+    assert len(connected.server.uploaded) == 1
+    assert connected.app.state.send == SendState()
+    assert connected.outbox == []
+
+
+def test_orca_print_waits_out_a_busy_server(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    connected.server.uploads.extend([busy(), ready_status])
+    handoff = Handoff()
+
+    connected.app.hand_off(handoff, lambda task: task())
+    connected.worker.run()
+
+    assert handoff.state.phase == "uploading"
+
+    connected.worker.run_later()
+
+    assert handoff.state.phase == "sent"
+
+
+def test_a_reset_while_busy_ends_orca_print(connected: Harness) -> None:
+    connected.server.uploads.append(busy())
+    handoff = Handoff()
+    connected.app.hand_off(handoff, lambda task: task())
+    connected.worker.run()
+
+    connected.app.apply_session(changed(connected.channel.current, resets=1))
+    connected.server.matchings.append({"printers": 3, "message": None})
+    connected.worker.settle()
+
+    assert handoff.state.phase == "failed"
+    assert len(connected.server.uploaded) == 1
+    assert connected.outbox == []
+
+
+def test_orca_cancels_while_the_server_is_busy(connected: Harness) -> None:
+    connected.server.uploads.append(busy())
+    handoff = Handoff()
+    connected.app.hand_off(handoff, lambda task: task())
+    connected.worker.run()
+
+    handoff.cancel()
+    connected.worker.run_later()
+
+    assert len(connected.server.uploaded) == 1
+    assert connected.app.state.send == SendState()
+    assert connected.outbox == []
+
+
+@pytest.mark.parametrize(
+    ("edits", "code"),
+    [
+        ({"machine_edits": PresetEdits("m", (("nozzle_diameter", "0.6"),))}, "printer_changed"),
+        (
+            {"process_edits": PresetEdits("p", (("filename_format", "{input_filename}"),))},
+            "process_setting_refused",
+        ),
+        ({"plates": (1, 3)}, "plates_refused"),
+    ],
+)
+def test_send_is_refused_for_changes_the_server_refuses(
+    connected: Harness, edits: dict[str, Any], code: str
+) -> None:
+    connected.host.selection = replace(selection(), **edits)
+
+    connected.message("send")
+
+    assert connected.host.exported == []
+    assert [b["code"] for b in connected.panel.last_state["blockers"]] == [code]
 
 
 def test_following_gives_up_at_the_deadline(connected: Harness) -> None:

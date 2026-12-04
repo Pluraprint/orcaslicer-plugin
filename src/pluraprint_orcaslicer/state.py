@@ -15,6 +15,7 @@ from pluraprint_orcaslicer.__about__ import __version__
 from pluraprint_orcaslicer.check import Problem, check
 from pluraprint_orcaslicer.constants import BUNDLE_NAME_PREFIX, QUALIFIED_ORCA_VERSIONS
 from pluraprint_orcaslicer.contracts import ChannelSession, Matching, ProjectResult
+from pluraprint_orcaslicer.declaration import refusals
 from pluraprint_orcaslicer.launch import Launch
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import EMPTY_SELECTION, Selection
@@ -119,6 +120,7 @@ def blockers(state: State) -> list[Blocker]:
                 state.matching["message"] or "No printer at this site can take this job now.",
             )
         )
+    found.extend(Blocker(refusal.code, refusal.message) for refusal in refusals(state.selection))
     if state.session.get("person") is None:
         found.append(Blocker("not_identified", "Identify yourself with your card, PIN or QR code."))
     if state.send.busy:

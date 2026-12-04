@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import secrets
 import threading
 import time
 import uuid
@@ -41,6 +42,7 @@ from pluraprint_orcaslicer.contracts import (
     ChannelReport,
     ChannelSession,
     MatchingRequest,
+    ProjectDeclaration,
     ProjectStatus,
 )
 from pluraprint_orcaslicer.host import Host, Panel, Window
@@ -66,10 +68,17 @@ MATCHING_QUIET_SECONDS: Final = 0.4
 MAX_BACKOFF_SECONDS: Final = 30.0
 #: When the server is still preparing print settings and doesn't say how long to wait.
 SETTINGS_RETRY_SECONDS: Final = 30.0
+#: How many times one send is uploaded while the server answers ``busy``, and how long to wait
+#: between attempts when it gives no ``Retry-After`` (and at most, when it does).
+BUSY_ATTEMPTS: Final = 4
+BUSY_RETRY_SECONDS: Final = 5.0
+MAX_BUSY_RETRY_SECONDS: Final = 30.0
+BUSY_RETRYING: Final = "Pluraprint is busy, retrying…"
 #: Orca's own Print, Send and print-host upload. Pluraprint refuses them unless they go through
 #: its printer agent.
 _PRINT_EVENTS: Final = frozenset({"UploadStarted", "PrintJobStarted", "SendJobStarted"})
 _ALREADY_SENDING: Final = "Pluraprint is already sending a project. Try again when it's done."
+_CLEARED: Final = "The kiosk was reset, so the project wasn't sent."
 
 
 class App:
@@ -365,6 +374,8 @@ class App:
         opened = session.get("openedJob")
         selection, orca_version = state.selection, state.orca_version
         edited_from = opened["jobId"] if opened else None
+        # One key per send: retries of this send reuse it, so the server makes one job.
+        idempotency_key = secrets.token_urlsafe(24)
         self._worker.submit(
             lambda: self._upload(
                 path,
@@ -373,6 +384,7 @@ class App:
                 person=person,
                 orca_version=orca_version,
                 edited_from=edited_from,
+                idempotency_key=idempotency_key,
                 handoff=handoff,
             )
         )
@@ -391,11 +403,9 @@ class App:
         person: Any,
         orca_version: str,
         edited_from: int | None,
+        idempotency_key: str,
         handoff: Handoff | None = None,
     ) -> None:
-        server = self._server
-        assert server is not None
-        failure: str | None = None
         try:
             declaration = declarations.declaration(
                 selection=selection,
@@ -405,32 +415,92 @@ class App:
                 project_sha256=_sha256(path),
                 edited_from_job_id=edited_from,
             )
+        except declarations.DeclarationError as error:
+            _remove(path)
+            self._fail_send(str(error), handoff)
+            return
+        except BaseException:
+            _remove(path)
+            raise
+        self._transmit(
+            path,
+            declaration,
+            idempotency_key=idempotency_key,
+            orca_version=orca_version,
+            handoff=handoff,
+            attempt=1,
+        )
+
+    def _transmit(
+        self,
+        path: Path,
+        declaration: ProjectDeclaration,
+        *,
+        idempotency_key: str,
+        orca_version: str,
+        handoff: Handoff | None,
+        attempt: int,
+    ) -> None:
+        """Upload one send, again after ``busy`` while attempts remain. Worker thread."""
+        server = self._server
+        assert server is not None
+        failure: str | None = None
+        retrying = False
+        try:
+            if handoff is not None and handoff.cancelled:
+                raise _CancelledError
+            if attempt > 1 and self._state.send != _BUSY_WAITING:
+                # Desktop's idle reset cleared the send while it waited.
+                if handoff is not None:
+                    handoff.update("failed", message=_CLEARED)
+                return
             self._update(send=SendState("uploading", progress=0.0))
             if handoff is not None:
                 handoff.update("uploading", progress=0.0)
-            status = server.upload(path, declaration, progress=self._upload_progress(handoff))
+            status = server.upload(
+                path,
+                declaration,
+                progress=self._upload_progress(handoff),
+                idempotency_key=idempotency_key,
+            )
         except _CancelledError:
             self._update(send=SendState())
             return
-        except declarations.DeclarationError as error:
-            failure = str(error)
-            return
         except HttpError as error:
+            if (error.code == "busy" or error.status == 429) and attempt < BUSY_ATTEMPTS:
+                retrying = True
+                self._update(send=_BUSY_WAITING)
+                self._worker.submit_later(
+                    _busy_delay(error.retry_after),
+                    lambda: self._transmit(
+                        path,
+                        declaration,
+                        idempotency_key=idempotency_key,
+                        orca_version=orca_version,
+                        handoff=handoff,
+                        attempt=attempt + 1,
+                    ),
+                )
+                return
             failure = describe(error, orca_version)
             return
         except NetworkError as error:
             failure = f"Couldn't reach Pluraprint. {error}"
             return
         finally:
-            _remove(path)
+            if not retrying:
+                _remove(path)
             if failure is not None:
-                self._update(send=SendState("failed", message=failure))
-                if handoff is not None:
-                    handoff.update("failed", message=failure)
+                self._fail_send(failure, handoff)
         # Orca's job ends here; the panel follows the slicing.
         if handoff is not None:
             handoff.update("sent")
         self._follow(status, deadline=self._clock() + FOLLOW_SECONDS)
+
+    def _fail_send(self, message: str, handoff: Handoff | None) -> None:
+        self._update(send=SendState("failed", message=message))
+        if handoff is not None:
+            handoff.update("failed", message=message)
 
     def _upload_progress(self, handoff: Handoff | None) -> Callable[[int, int], None]:
         last = -1
@@ -803,6 +873,9 @@ class App:
             _log.debug("panel.post_failed", exc_info=True)
 
 
+_BUSY_WAITING: Final = SendState("uploading", message=BUSY_RETRYING)
+
+
 class _SyncError(Exception):
     pass
 
@@ -819,6 +892,13 @@ def _refusal(found: list[Blocker]) -> str:
     if found:
         return _ALREADY_SENDING
     return "Pluraprint isn't ready to send yet."
+
+
+def _busy_delay(retry_after: float | None) -> float:
+    """How long to wait before uploading again after ``busy``: as asked, within bounds."""
+    if retry_after is None:
+        return BUSY_RETRY_SECONDS
+    return min(max(retry_after, 1.0), MAX_BUSY_RETRY_SECONDS)
 
 
 def _run_detached(task: Callable[[], None]) -> None:
