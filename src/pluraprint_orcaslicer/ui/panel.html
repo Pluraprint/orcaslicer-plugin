@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- The page is bundled with the plugin and talks only to it: no network, no navigation. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'"
+    />
+    <title>Pluraprint</title>
+    <style>
+      /*! panel.css */
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <rect x="1.5" y="1.5" width="13" height="13" rx="3.5" />
+          <path d="M5.5 11.5v-7h3a2.25 2.25 0 0 1 0 4.5h-3" />
+        </svg>
+        <span>Pluraprint</span>
+      </div>
+      <div class="where" id="where"></div>
+    </header>
+
+    <main class="content">
+      <div class="notice" id="notice" role="status" hidden></div>
+
+      <section class="person" id="person" aria-label="Who is sending" hidden>
+        <div class="avatar" id="avatar" aria-hidden="true"></div>
+        <div class="person-text">
+          <div class="person-name" id="person-name"></div>
+          <div class="person-hint" id="person-hint"></div>
+        </div>
+        <button type="button" class="link" id="clear-person" hidden>Not you?</button>
+      </section>
+
+      <section class="job" id="job" aria-labelledby="job-title" hidden>
+        <h2 class="section-title" id="job-title">Your job</h2>
+        <dl class="rows" id="rows"></dl>
+        <p class="matching" id="matching" hidden></p>
+      </section>
+
+      <section class="blockers" id="blockers" aria-labelledby="blockers-title" hidden>
+        <h2 class="section-title" id="blockers-title">Before you send</h2>
+        <ul id="blocker-list"></ul>
+      </section>
+
+      <section class="send" aria-label="Send">
+        <button type="button" class="primary" id="send" disabled aria-describedby="send-status">
+          <span id="send-label">Send to Pluraprint</span>
+        </button>
+        <div class="progress" id="progress" hidden>
+          <div class="progress-bar" id="progress-bar"></div>
+        </div>
+        <p class="send-status" id="send-status" role="status" aria-live="polite"></p>
+        <div class="result" id="result" hidden>
+          <div class="result-title" id="result-title"></div>
+          <dl class="facts" id="facts"></dl>
+          <button type="button" class="secondary" id="dismiss">Done</button>
+        </div>
+      </section>
+
+      <p class="editing" id="editing" hidden></p>
+    </main>
+
+    <footer class="footer">
+      <span class="sync" id="sync" role="status"></span>
+      <button type="button" class="link" id="retry-sync" hidden>Retry</button>
+      <span class="version" id="version"></span>
+    </footer>
+
+    <script>
+      /*! panel.js */
+    </script>
+  </body>
+</html>

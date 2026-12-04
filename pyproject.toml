@@ -1,0 +1,136 @@
+[project]
+name = "pluraprint-orcaslicer"
+dynamic = ["version"]
+description = "Send OrcaSlicer projects to Pluraprint, with your organization's printers, materials and qualities."
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "src/pluraprint_orcaslicer/_vendor/*.LICENSE"]
+authors = [{ name = "Lemony Click" }]
+# OrcaSlicer 2.5 embeds CPython 3.12. The plugin declares no dependencies:
+# Orca would try to install them, so anything it needs is vendored.
+requires-python = ">=3.12"
+dependencies = []
+keywords = ["orcaslicer", "3d-printing", "plugin", "pluraprint"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Plugins",
+  "Intended Audience :: Education",
+  "Intended Audience :: Manufacturing",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Printing",
+]
+
+[project.urls]
+Homepage = "https://pluraprint.com"
+Source = "https://github.com/pluraprint/orcaslicer-plugin"
+Issues = "https://github.com/pluraprint/orcaslicer-plugin/issues"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/pluraprint_orcaslicer/__about__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pluraprint_orcaslicer"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "schemas", "scripts", "docs", "README.md", "LICENSE"]
+
+[dependency-groups]
+dev = [
+  "datamodel-code-generator>=0.34",
+  "jsonschema>=4.25",
+  "poethepoet>=0.37",
+  "pyright>=1.1.405",
+  "pytest>=8.4",
+  "pytest-cov>=7.0",
+  "ruff>=0.13",
+]
+
+[tool.uv]
+required-version = ">=0.8"
+
+# --- Tasks -----------------------------------------------------------------
+
+[tool.poe.tasks]
+lint = ["_ruff-check", "_ruff-format-check"]
+fix = ["_ruff-fix", "_ruff-format"]
+typecheck = "pyright"
+test = "pytest"
+check = ["lint", "typecheck", "test"]
+build = "python scripts/build_plugin.py"
+contracts = "python scripts/generate_contracts.py"
+vendor = "python scripts/vendor.py"
+
+[tool.poe.tasks._ruff-check]
+cmd = "ruff check ."
+[tool.poe.tasks._ruff-format-check]
+cmd = "ruff format --check ."
+[tool.poe.tasks._ruff-fix]
+cmd = "ruff check --fix ."
+[tool.poe.tasks._ruff-format]
+cmd = "ruff format ."
+
+# --- Lint and format -------------------------------------------------------
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["src/pluraprint_orcaslicer/_vendor"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W", "F", "I", "B", "UP", "SIM", "RUF", "C4", "PIE", "PT", "RET", "TID",
+  "S", "BLE", "N", "PL", "ERA", "PTH", "DTZ", "LOG", "G",
+]
+ignore = [
+  "PLR0911", # Too many returns: rules read best as early returns.
+  "PLR0912", # Too many branches: likewise for the slicing check's rules.
+  "PLR0913", # Too many arguments.
+  "PLR2004", # Magic values in comparisons.
+  "S101",    # assert is used in tests only; see per-file ignores.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "PLR2004", "PLC0415"]
+"scripts/**" = ["S310", "S603", "S607", "T201"]
+"stubs/**" = ["N", "PYI", "UP047"]
+"src/pluraprint_orcaslicer/contracts.py" = ["E501", "N815"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
+
+[tool.ruff.format]
+docstring-code-format = true
+
+# --- Type checking ---------------------------------------------------------
+
+[tool.pyright]
+include = ["src", "tests", "scripts"]
+exclude = ["src/pluraprint_orcaslicer/_vendor", "**/__pycache__"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+reportMissingModuleSource = false
+# `orca` exists only inside OrcaSlicer; `stubs/orca` describes what we use.
+stubPath = "stubs"
+
+# --- Tests -----------------------------------------------------------------
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["pluraprint_orcaslicer"]
+omit = ["*/_vendor/*", "*/plugin.py", "*/orca_host.py"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

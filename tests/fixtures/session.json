@@ -1,0 +1,27 @@
+{
+  "revision": 4,
+  "station": {
+    "id": 7,
+    "name": "Kiosk 2",
+    "site": {
+      "id": 1,
+      "name": "Main Library"
+    }
+  },
+  "server": {
+    "token": "server-token-for-tests-0001",
+    "expiresAt": "2099-01-01T00:00:00Z"
+  },
+  "person": {
+    "userId": "3f1c2a8e-5b7d-4e2f-9a61-0c8d4b2e7f19",
+    "displayName": "Ada Lovelace",
+    "method": "card",
+    "stationGrants": {
+      "8a7b6c5d-4e3f-4a1b-8c2d-1e0f9a8b7c6d": "c3RhdGlvbi1ncmFudC1mb3ItdGVzdHMtb25seS0wMDA"
+    },
+    "expiresAt": "2099-01-01T00:00:00Z"
+  },
+  "syncHint": "hint-1",
+  "resets": 0,
+  "openedJob": null
+}

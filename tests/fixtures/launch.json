@@ -1,0 +1,13 @@
+{
+  "protocol": 1,
+  "mode": "managed",
+  "instance": {
+    "origin": "https://print.example.edu",
+    "name": "Example Makerspace"
+  },
+  "channel": {
+    "url": "http://127.0.0.1:47615",
+    "key": "Zm9yLXRlc3RzLW9ubHktbm90LWEtcmVhbC1jaGFubmV"
+  },
+  "writtenAt": "2026-12-01T09:30:00Z"
+}

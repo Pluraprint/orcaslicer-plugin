@@ -1,0 +1,162 @@
+{
+  "protocol": 1,
+  "revision": "rev-2026-12-01",
+  "rendering": "flattened",
+  "orca": {
+    "version": "2.5.3",
+    "profilesDigest": "0000000000000000000000000000000000000000000000000000000000000001"
+  },
+  "presets": [
+    {
+      "kind": "machine",
+      "ref": "machine:x1c-04",
+      "name": "Bambu Lab X1C 0.4",
+      "model": "Bambu Lab X1 Carbon",
+      "nozzleDiameterMm": 0.4,
+      "printers": 3,
+      "settings": {
+        "nozzle_diameter": [
+          "0.4"
+        ],
+        "printable_height": "250",
+        "name": "Server name",
+        "printer_settings_id": "Server id",
+        "post_process": [
+          "/usr/bin/true"
+        ]
+      }
+    },
+    {
+      "kind": "machine",
+      "ref": "machine:mk4-04",
+      "name": "Prusa MK4: 0.4",
+      "model": "Original Prusa MK4",
+      "nozzleDiameterMm": 0.4,
+      "printers": 1,
+      "settings": {
+        "nozzle_diameter": [
+          "0.4"
+        ]
+      }
+    },
+    {
+      "kind": "process",
+      "ref": "process:standard-020",
+      "name": "0.20mm Standard",
+      "machines": [
+        "machine:x1c-04",
+        "machine:retired"
+      ],
+      "defaultOn": [
+        "machine:x1c-04"
+      ],
+      "limits": [
+        {
+          "key": "layer_height",
+          "label": "Layer height",
+          "min": 0.08,
+          "max": 0.28,
+          "allowed": null,
+          "unit": "mm"
+        }
+      ],
+      "settings": {
+        "layer_height": "0.2",
+        "wall_loops": "2",
+        "post_process": [
+          "/usr/bin/true"
+        ],
+        "slicing_pipeline_plugin": [
+          "Something else"
+        ],
+        "plugins": [
+          "other;;Thing"
+        ],
+        "compatible_printers": [
+          "Anything"
+        ]
+      }
+    },
+    {
+      "kind": "process",
+      "ref": "process:standard-020-mk4",
+      "name": "0.20mm Standard",
+      "machines": [
+        "machine:mk4-04"
+      ],
+      "defaultOn": [],
+      "limits": [],
+      "settings": {
+        "layer_height": "0.2"
+      }
+    },
+    {
+      "kind": "filament",
+      "ref": "filament:pla-red",
+      "name": "PLA Red",
+      "machines": [
+        "machine:x1c-04",
+        "machine:mk4-04"
+      ],
+      "material": {
+        "id": 1,
+        "name": "PLA",
+        "color": {
+          "name": "Red",
+          "hex": "#d32f2f"
+        }
+      },
+      "limits": [
+        {
+          "key": "nozzle_temperature",
+          "label": "Nozzle temperature",
+          "min": 190,
+          "max": 230,
+          "allowed": null,
+          "unit": "°C"
+        }
+      ],
+      "settings": {
+        "nozzle_temperature": [
+          "220"
+        ],
+        "filament_type": [
+          "PLA"
+        ]
+      }
+    },
+    {
+      "kind": "filament",
+      "ref": "filament:petg-any",
+      "name": "PETG Any color",
+      "machines": [
+        "machine:x1c-04"
+      ],
+      "material": {
+        "id": 2,
+        "name": "PETG",
+        "color": null
+      },
+      "limits": [
+        {
+          "key": "filament_type",
+          "label": "Filament type",
+          "min": null,
+          "max": null,
+          "allowed": [
+            "PETG"
+          ],
+          "unit": null
+        }
+      ],
+      "settings": {
+        "nozzle_temperature": [
+          "240"
+        ],
+        "filament_type": [
+          "PETG"
+        ]
+      }
+    }
+  ]
+}

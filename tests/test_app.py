@@ -1,0 +1,848 @@
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from pluraprint_orcaslicer.api import BundleAnswer, ServerClient
+from pluraprint_orcaslicer.app import FOLLOW_SECONDS, App
+from pluraprint_orcaslicer.bundle import BundleStore, render
+from pluraprint_orcaslicer.channel import ChannelClient
+from pluraprint_orcaslicer.constants import BUNDLE_ID, LAUNCH_FILE
+from pluraprint_orcaslicer.contracts import (
+    Bundle,
+    ChannelReport,
+    ChannelSession,
+    Matching,
+    MatchingRequest,
+    ProjectDeclaration,
+    ProjectStatus,
+)
+from pluraprint_orcaslicer.http import HttpError, NetworkError, ProgressCallback
+from pluraprint_orcaslicer.launch import Launch
+from pluraprint_orcaslicer.selection import Selection
+from pluraprint_orcaslicer.state import SendState
+from pluraprint_orcaslicer.ui import panel_html
+from tests.conftest import (
+    FakeHost,
+    FakeHttp,
+    FakePanel,
+    ManualWorker,
+    full,
+    schema_errors,
+    selection,
+)
+
+NOW = 1_800_000_000.0
+PROJECT_ID = "6d2b9c1e-3a4f-4b5c-8d7e-9f0a1b2c3d4e"
+
+
+def take[T](answers: list[T | Exception]) -> T:
+    assert answers, "the app made a request the test did not expect"
+    answer = answers.pop(0)
+    if isinstance(answer, Exception):
+        raise answer
+    return answer
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakeChannel(ChannelClient):
+    """Desktop's channel: answers with ``current``, or from ``script`` while it lasts."""
+
+    def __init__(self, launch: Launch, session: ChannelSession) -> None:
+        super().__init__(launch, FakeHttp())
+        self.current = session
+        self.script: list[ChannelSession | Exception] = []
+        self.on_script_end: Callable[[], None] | None = None
+        self.asked: list[int | None] = []
+        self.reports: list[ChannelReport] = []
+        self.report_error: Exception | None = None
+        self.cleared = 0
+
+    def session(self, after: int | None = None) -> ChannelSession:
+        self.asked.append(after)
+        if not self.script:
+            return self.current
+        answer = self.script.pop(0)
+        if not self.script and self.on_script_end is not None:
+            self.on_script_end()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def report(self, report: ChannelReport) -> None:
+        if self.report_error is not None:
+            raise self.report_error
+        self.reports.append(report)
+
+    def clear_person(self) -> None:
+        self.cleared += 1
+
+
+class FakeServer(ServerClient):
+    """The Pluraprint server: answers each request from its own script."""
+
+    def __init__(self, launch: Launch) -> None:
+        super().__init__(launch.origin, lambda _refresh: "unused", FakeHttp())
+        self.bundles: list[BundleAnswer | Exception] = []
+        self.matchings: list[Matching | Exception] = []
+        self.uploads: list[ProjectStatus | Exception] = []
+        self.statuses: list[ProjectStatus | Exception] = []
+        self.bundle_requests: list[tuple[str | None, str | None]] = []
+        self.matching_requests: list[MatchingRequest] = []
+        self.uploaded: list[tuple[bytes, ProjectDeclaration]] = []
+        self.polled: list[str] = []
+
+    def use_token(self, token: Callable[[bool], str]) -> None:
+        self._token = token
+
+    def token(self, refresh: bool = False) -> str:
+        return self._token(refresh)
+
+    def bundle(self, etag: str | None, orca_version: str | None = None) -> BundleAnswer:
+        self.bundle_requests.append((etag, orca_version))
+        return take(self.bundles)
+
+    def matching(self, request: MatchingRequest) -> Matching:
+        self.matching_requests.append(request)
+        return take(self.matchings)
+
+    def upload(
+        self,
+        project: Path,
+        declaration: ProjectDeclaration,
+        progress: ProgressCallback | None = None,
+    ) -> ProjectStatus:
+        self.uploaded.append((project.read_bytes(), declaration))
+        if progress is not None:
+            for sent in (0, 100, 200):
+                progress(sent, 200)
+        return take(self.uploads)
+
+    def project(self, project_id: str) -> ProjectStatus:
+        self.polled.append(project_id)
+        return take(self.statuses)
+
+
+@dataclass
+class Harness:
+    host: FakeHost
+    worker: ManualWorker
+    channel: FakeChannel
+    server: FakeServer
+    clock: Clock
+    bundle: Bundle
+    app: App
+
+    @property
+    def panel(self) -> FakePanel:
+        assert self.host.panel is not None
+        return self.host.panel
+
+    @property
+    def outbox(self) -> list[Path]:
+        folder = self.host.storage_dir() / "outbox"
+        return sorted(folder.iterdir()) if folder.exists() else []
+
+    def message(self, kind: str) -> None:
+        """A message from the panel page, which Orca delivers on its UI thread."""
+        self.panel.on_message({"type": kind})
+
+    def connect(self) -> None:
+        """Start, load the page, hear from Desktop, sync presets and match printers."""
+        self.server.bundles.append(BundleAnswer(self.bundle, '"etag-1"'))
+        self.server.matchings.append({"printers": 3, "message": None})
+        self.app.start()
+        self.message("ready")
+        self.app.apply_session(self.channel.current)
+        self.worker.settle()
+        self.message("refresh")  # What the page does when the app asks it to.
+        self.worker.settle()
+
+
+def changed(session: ChannelSession, **changes: Any) -> ChannelSession:
+    return cast("ChannelSession", {**session, **changes})
+
+
+def status(state: str, **changes: Any) -> ProjectStatus:
+    base: ProjectStatus = {
+        "id": PROJECT_ID,
+        "state": "received",
+        "message": None,
+        "result": None,
+        "retryAfterSeconds": None,
+    }
+    return cast("ProjectStatus", {**base, "state": state, **changes})
+
+
+def make_harness(
+    host: FakeHost,
+    launch: Launch,
+    session: ChannelSession,
+    bundle: Bundle,
+    *,
+    run_channel_thread: bool = False,
+) -> Harness:
+    worker, clock = ManualWorker(), Clock()
+    channel = FakeChannel(launch, session)
+    server = FakeServer(launch)
+
+    def make_server(_launch: Launch, token: Callable[[bool], str]) -> ServerClient:
+        server.use_token(token)
+        return server
+
+    app = App(
+        host,
+        worker=worker,
+        channel=lambda _launch: channel,
+        server=make_server,
+        clock=clock,
+        run_channel_thread=run_channel_thread,
+    )
+    return Harness(host, worker, channel, server, clock, bundle, app)
+
+
+@pytest.fixture
+def harness(
+    host: FakeHost,
+    launch_doc: dict[str, Any],
+    launch: Launch,
+    session_doc: ChannelSession,
+    bundle_doc: Bundle,
+) -> Harness:
+    storage = host.storage_dir()
+    storage.mkdir(parents=True)
+    (storage / LAUNCH_FILE).write_text(json.dumps(launch_doc), encoding="utf-8")
+    host.selection = selection()
+    return make_harness(host, launch, session_doc, bundle_doc)
+
+
+@pytest.fixture
+def connected(harness: Harness) -> Harness:
+    harness.connect()
+    return harness
+
+
+# -- Starting ------------------------------------------------------------------------------
+
+
+def test_start_opens_the_panel_and_ready_renders_a_state(harness: Harness) -> None:
+    harness.app.start()
+
+    assert harness.worker.started
+    assert harness.panel.html == panel_html()
+    assert harness.panel.messages == []
+
+    harness.message("ready")
+
+    state = harness.panel.last_state
+    assert state["header"]["instance"] == "Example Makerspace"
+    assert state["notice"] == {"tone": "warning", "text": "Waiting for Pluraprint Desktop…"}
+    assert harness.app.state.orca_version == "2.5.3"
+    assert harness.app.state.selection.printer == full("Bambu Lab X1C 0.4")
+
+
+def test_start_without_a_launch_file_explains(host: FakeHost, harness: Harness) -> None:
+    (host.storage_dir() / LAUNCH_FILE).unlink()
+
+    harness.app.start()
+    harness.message("ready")
+
+    assert harness.panel.last_state["notice"] == {
+        "tone": "critical",
+        "text": "This OrcaSlicer isn't connected to Pluraprint. Open it from Pluraprint Desktop.",
+    }
+    assert harness.worker.later == []  # Nothing to sync without an instance.
+
+
+def test_session_identifies_the_station_and_person(harness: Harness) -> None:
+    harness.app.start()
+    harness.message("ready")
+
+    harness.app.apply_session(harness.channel.current)
+    harness.worker.run()
+
+    state = harness.panel.last_state
+    assert state["header"] == {
+        "instance": "Example Makerspace",
+        "station": "Kiosk 2",
+        "site": "Main Library",
+    }
+    assert state["person"] == {"identified": True, "name": "Ada Lovelace"}
+    assert state["notice"] == {"tone": "info", "text": "Loading your printers and materials…"}
+    (report,) = harness.channel.reports
+    assert schema_errors("ChannelReport", report) == []
+    assert report["bundleRevision"] is None
+    assert report["orca"] == {"version": "2.5.3", "qualified": True}
+
+
+def test_connect_syncs_presets_and_finds_printers(connected: Harness) -> None:
+    app, host, server = connected.app, connected.host, connected.server
+
+    assert server.bundle_requests == [(None, "2.5.3")]
+    assert host.reloads == [BUNDLE_ID]
+    assert (host.bundle_dir(BUNDLE_ID) / "machine" / "Bambu Lab X1C 0.4.json").is_file()
+    assert {"type": "refresh"} in connected.panel.messages
+    assert app.state.manifest is not None
+    assert app.state.sync.status == "synced"
+    assert app.state.sync.checked_at == NOW
+
+    (request,) = server.matching_requests
+    assert schema_errors("MatchingRequest", request) == []
+    state = connected.panel.last_state
+    assert state["send"]["enabled"] is True
+    assert state["blockers"] == []
+    assert state["job"]["matching"] == {"tone": "ok", "text": "3 printers can take this job"}
+
+    report = connected.channel.reports[-1]
+    assert schema_errors("ChannelReport", report) == []
+    assert report["bundleRevision"] == "rev-2026-12-01"
+    assert report["problems"] == []
+
+
+def test_unchanged_reports_are_sent_once(connected: Harness) -> None:
+    sent = len(connected.channel.reports)
+
+    connected.app.apply_session(connected.channel.current)
+    connected.worker.run()
+
+    assert len(connected.channel.reports) == sent
+
+
+def test_a_failed_report_is_sent_again(connected: Harness) -> None:
+    connected.channel.report_error = NetworkError("The connection was refused.")
+    connected.host.selection = replace(connected.host.selection, project_dirty=True)
+    connected.message("refresh")
+    connected.worker.run()
+    connected.channel.report_error = None
+
+    connected.app.apply_session(connected.channel.current)
+    connected.worker.run()
+
+    assert connected.channel.reports[-1]["project"]["dirty"] is True
+
+
+def test_a_cached_bundle_is_used_until_the_server_answers(
+    harness: Harness, host: FakeHost, bundle_doc: Bundle
+) -> None:
+    store = BundleStore(host.bundle_dir(BUNDLE_ID), host.storage_dir() / "bundle")
+    store.write(render(bundle_doc))
+    harness.server.bundles.append(BundleAnswer(None, '"rev-2026-12-01"'))
+    harness.server.matchings.append({"printers": 1, "message": None})
+
+    harness.app.start()
+    harness.message("ready")
+
+    assert harness.app.state.manifest is not None
+    harness.app.apply_session(harness.channel.current)
+    harness.worker.settle()
+    assert harness.server.bundle_requests == [('"rev-2026-12-01"', "2.5.3")]
+    assert host.reloads == []
+    assert harness.app.state.sync.status == "synced"
+
+
+# -- Syncing -------------------------------------------------------------------------------
+
+
+def test_a_failed_sync_is_shown_and_retried(harness: Harness) -> None:
+    harness.server.bundles.append(
+        HttpError(500, "http_error", "Pluraprint had a problem. Try again in a moment.")
+    )
+    harness.app.start()
+    harness.message("ready")
+    harness.app.apply_session(harness.channel.current)
+    harness.worker.run_later()
+
+    assert harness.panel.last_state["notice"] == {
+        "tone": "critical",
+        "text": "Pluraprint had a problem. Try again in a moment.",
+    }
+    assert harness.channel.reports[-1]["problems"] == ["bundle_sync_failed"]
+    assert [delay for delay, _ in harness.worker.later] == [2.0]
+
+    harness.server.bundles.append(BundleAnswer(harness.bundle, None))
+    harness.worker.run_later()
+
+    assert harness.app.state.sync.status == "synced"
+    assert harness.app.state.manifest is not None
+
+
+@pytest.mark.parametrize(
+    ("setup", "message"),
+    [
+        ("protocol", "This Pluraprint server needs a newer Pluraprint plugin."),
+        ("reload", "OrcaSlicer didn't load the new presets: Orca is busy"),
+        ("network", "The network is unavailable."),
+        ("malformed", "Pluraprint sent presets this plugin can't read."),
+    ],
+)
+def test_sync_failures(harness: Harness, setup: str, message: str) -> None:
+    bundle = copy.deepcopy(harness.bundle)
+    if setup == "protocol":
+        cast("dict[str, Any]", bundle)["protocol"] = 2
+    if setup == "malformed":
+        del cast("dict[str, Any]", bundle)["presets"]
+    if setup == "reload":
+        harness.host.reload_error = RuntimeError("Orca is busy")
+    harness.server.bundles.append(
+        NetworkError(message) if setup == "network" else BundleAnswer(bundle, None)
+    )
+    harness.app.start()
+    harness.message("ready")
+    harness.app.apply_session(harness.channel.current)
+    harness.worker.run_later()
+
+    assert harness.app.state.sync.status == "failed"
+    assert harness.app.state.sync.message is not None
+    assert harness.app.state.sync.message.startswith(message)
+
+
+def test_a_preset_folder_that_cannot_be_written_is_reported(harness: Harness) -> None:
+    harness.host.storage_dir().joinpath("bundle").write_text("in the way", encoding="utf-8")
+    harness.server.bundles.append(BundleAnswer(harness.bundle, None))
+    harness.app.start()
+    harness.message("ready")
+    harness.app.apply_session(harness.channel.current)
+    harness.worker.run_later()
+
+    assert harness.app.state.sync.status == "failed"
+    assert harness.app.state.sync.message == "Couldn't write presets (File exists)."
+    assert harness.worker.later == []
+
+
+def test_a_missing_preset_folder_is_reported(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unavailable(_bundle_id: str) -> Path:
+        raise RuntimeError("not installed in orca_plugins")
+
+    monkeypatch.setattr(harness.host, "bundle_dir", unavailable)
+    harness.app.start()
+    harness.message("ready")
+
+    assert harness.app.state.sync.message == "OrcaSlicer's preset folder isn't available."
+
+
+def test_a_new_sync_hint_fetches_presets_again(connected: Harness) -> None:
+    connected.channel.current = changed(connected.channel.current, revision=5, syncHint="hint-2")
+    connected.server.bundles.append(BundleAnswer(None, '"etag-1"'))
+
+    connected.app.apply_session(connected.channel.current)
+    connected.worker.settle()
+
+    assert connected.server.bundle_requests[-1] == ('"etag-1"', "2.5.3")
+
+
+def test_new_presets_rematch_printers(connected: Harness) -> None:
+    requests = len(connected.server.matching_requests)
+    connected.server.matchings.append({"printers": 2, "message": None})
+    bundle = copy.deepcopy(connected.bundle)
+    cast("dict[str, Any]", bundle)["revision"] = "rev-2026-12-02"
+    connected.server.bundles.append(BundleAnswer(bundle, None))
+    connected.channel.current = changed(connected.channel.current, revision=5, syncHint="hint-2")
+
+    connected.app.apply_session(connected.channel.current)
+    connected.worker.settle()
+
+    assert len(connected.server.matching_requests) == requests + 1
+
+
+def test_retry_sync_from_the_panel(connected: Harness) -> None:
+    connected.server.bundles.append(BundleAnswer(None, '"etag-1"'))
+
+    connected.message("retrySync")
+
+    assert [delay for delay, _ in connected.worker.later] == [0]
+    connected.worker.settle()
+    assert len(connected.server.bundle_requests) == 2
+
+
+# -- Sending -------------------------------------------------------------------------------
+
+
+def test_send_exports_uploads_and_follows_to_ready(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    server = connected.server
+    server.uploads.append(status("received", retryAfterSeconds=3))
+    server.statuses.append(ready_status)
+
+    connected.message("send")
+
+    assert connected.app.state.send.phase == "exporting"
+    (exported,) = connected.host.exported
+    assert connected.outbox == [exported]
+
+    connected.worker.run()
+
+    (uploaded, declaration) = server.uploaded[0]
+    assert schema_errors("ProjectDeclaration", declaration) == []
+    assert declaration["projectSha256"] == hashlib.sha256(uploaded).hexdigest()
+    assert declaration["person"]["userId"] == "3f1c2a8e-5b7d-4e2f-9a61-0c8d4b2e7f19"
+    assert declaration["editedFromJobId"] is None
+    assert connected.outbox == []
+    progress = [m["send"]["progress"] for m in connected.panel.messages if m["type"] == "state"]
+    assert [p for p in progress if p is not None] == [0.0, 0.5, 1.0]
+    assert connected.app.state.send.phase == "slicing"
+
+    assert connected.worker.run_later() == [3.0]
+
+    assert server.polled == [PROJECT_ID]
+    assert connected.app.state.send.phase == "ready"
+    assert connected.host.notifications == [("info", "Sent to Pluraprint as job #1042.")]
+    result = connected.panel.last_state["send"]["result"]
+    assert result["facts"][0] == {"label": "Job", "value": "#1042"}
+
+    connected.message("dismiss")
+
+    assert connected.app.state.send == SendState()
+
+
+def test_send_declares_the_job_being_edited(connected: Harness) -> None:
+    opened = changed(connected.channel.current, openedJob={"jobId": 12, "label": "Job #12"})
+    connected.app.apply_session(opened)
+    connected.server.uploads.append(status("failed", message="Slicing failed."))
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.server.uploaded[0][1]["editedFromJobId"] == 12
+    assert connected.panel.last_state["editing"] == {"text": "Editing a copy of Job #12"}
+
+
+def test_send_is_refused_while_blocked(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+
+    connected.message("send")
+
+    assert connected.host.exported == []
+    assert connected.app.state.send.phase == "idle"
+    assert [b["code"] for b in connected.panel.last_state["blockers"]] == ["not_identified"]
+
+
+def test_a_failed_export_is_shown(connected: Harness) -> None:
+    connected.host.export_error = RuntimeError("disk full")
+
+    connected.message("send")
+
+    assert connected.app.state.send == SendState(
+        "failed", message="Couldn't prepare the project: disk full"
+    )
+    assert connected.outbox == []
+    assert connected.worker.tasks == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (
+            HttpError(413, "too_large", "The project is too large to send."),
+            "The project is too large to send.",
+        ),
+        (
+            NetworkError("The connection timed out."),
+            "Couldn't reach Pluraprint. The connection timed out.",
+        ),
+        (status("failed"), "Pluraprint couldn't slice this project."),
+        (status("failed", message="Supports are required."), "Supports are required."),
+    ],
+)
+def test_upload_failures_are_shown(
+    connected: Harness, answer: ProjectStatus | Exception, message: str
+) -> None:
+    connected.server.uploads.append(answer)
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.app.state.send == SendState("failed", message=message)
+    assert connected.panel.last_state["send"]["enabled"] is True
+    assert connected.outbox == []
+
+
+def test_a_selection_that_cannot_be_declared_fails_the_send(connected: Harness) -> None:
+    connected.host.selection = selection(filament_settings_id="")
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.app.state.send == SendState("failed", message="Choose a Pluraprint filament.")
+    assert connected.server.uploaded == []
+    assert connected.outbox == []
+
+
+def test_following_gives_up_at_the_deadline(connected: Harness) -> None:
+    connected.server.uploads.append(status("slicing", message="In the queue."))
+    connected.server.statuses.append(status("slicing"))
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.app.state.send == SendState("slicing", message="In the queue.")
+
+    connected.clock.now += FOLLOW_SECONDS
+    assert connected.worker.run_later() == [2.0]
+
+    assert connected.app.state.send.phase == "failed"
+    assert connected.app.state.send.message is not None
+    assert "still working on this project" in connected.app.state.send.message
+    assert connected.worker.later == []
+
+
+def test_following_survives_a_network_error(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    connected.server.uploads.append(status("received"))
+    connected.server.statuses.extend([NetworkError("refused"), ready_status])
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.worker.run_later() == [2.0]
+    assert connected.worker.run_later() == [5]
+
+    assert connected.app.state.send.phase == "ready"
+
+
+def test_following_stops_on_a_server_error(connected: Harness) -> None:
+    connected.server.uploads.append(status("received"))
+    connected.server.statuses.append(HttpError(404, "not_found", "That project is gone."))
+    connected.message("send")
+    connected.worker.run()
+    connected.worker.run_later()
+
+    assert connected.app.state.send == SendState("failed", message="That project is gone.")
+
+
+def test_a_desktop_reset_clears_the_send(connected: Harness) -> None:
+    connected.server.uploads.append(status("failed"))
+    connected.message("send")
+    connected.worker.run()
+
+    connected.app.apply_session(changed(connected.channel.current, resets=1))
+
+    assert connected.app.state.send == SendState()
+    assert connected.app.state.matching is None
+
+    requests = len(connected.server.matching_requests)
+    connected.server.matchings.append({"printers": 2, "message": None})
+    connected.worker.settle()
+    assert len(connected.server.matching_requests) == requests + 1
+
+
+# -- Tokens --------------------------------------------------------------------------------
+
+
+def test_token_comes_from_the_session(connected: Harness) -> None:
+    asked = len(connected.channel.asked)
+
+    assert connected.server.token() == "server-token-for-tests-0001"
+    assert len(connected.channel.asked) == asked
+
+
+# NOW is 2027-01-15T08:00:00Z.
+@pytest.mark.parametrize("expires_at", ["2027-01-15T08:00:10Z", "not a date"])
+def test_an_expiring_token_is_renewed(connected: Harness, expires_at: str) -> None:
+    session = connected.channel.current
+    expiring = changed(session, server={"token": "old-token", "expiresAt": expires_at})
+    connected.app.apply_session(expiring)
+
+    assert connected.server.token() == "server-token-for-tests-0001"
+    assert connected.channel.asked[-1] is None
+
+
+def test_a_refresh_always_asks_desktop(connected: Harness) -> None:
+    connected.channel.current = changed(
+        connected.channel.current,
+        server={"token": "fresh-token-0000000000", "expiresAt": "2099-01-01T00:00:00Z"},
+    )
+
+    assert connected.server.token(refresh=True) == "fresh-token-0000000000"
+    assert connected.app.state.session == connected.channel.current
+
+
+# -- Desktop channel -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            HttpError(401, "unauthorized", "No."),
+            "Pluraprint Desktop didn't accept this plugin. Restart OrcaSlicer from Desktop.",
+        ),
+        (NetworkError("refused"), "Can't reach Pluraprint Desktop. Is it running?"),
+    ],
+)
+def test_channel_loop_follows_the_session_and_reports_errors(
+    harness: Harness,
+    launch: Launch,
+    error: Exception,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started: list[threading.Thread] = []
+
+    class RecordedThread(threading.Thread):
+        def start(self) -> None:
+            started.append(self)
+            super().start()
+
+    monkeypatch.setattr(threading, "Thread", RecordedThread)
+    looping = make_harness(
+        harness.host, launch, harness.channel.current, harness.bundle, run_channel_thread=True
+    )
+    looping.channel.script = [looping.channel.current, error]
+    looping.channel.on_script_end = looping.app.stop
+
+    looping.app.start()
+    (thread,) = started
+    thread.join(5)
+
+    assert not thread.is_alive()
+    assert looping.channel.asked == [None, 4]
+    assert looping.app.state.session == looping.channel.current
+    assert looping.app.state.channel_error == message
+    assert not looping.app.state.connected
+    assert looping.worker.stopped
+
+
+# -- Panel and Orca events -----------------------------------------------------------------
+
+
+def test_slicing_check_before_presets_load(harness: Harness) -> None:
+    (problem,) = harness.app.slicing_check(selection().read)
+
+    assert problem.code == "printer_not_pluraprint"
+    assert "presets aren't loaded yet" in problem.message
+
+
+def test_slicing_check_returns_problems(connected: Harness) -> None:
+    assert connected.app.slicing_check(selection().read) == []
+    problems = connected.app.slicing_check(selection(layer_height="0.5").read)
+    assert [p.code for p in problems] == ["limit_exceeded"]
+
+
+def test_selection_changes_rematch_printers(connected: Harness) -> None:
+    connected.server.matchings.append({"printers": 0, "message": "Every X1C is busy."})
+    connected.host.selection = selection(filament_colour="#D32F2F;#FFFFFF")
+
+    connected.message("refresh")
+    connected.worker.settle()
+
+    assert connected.server.matching_requests[-1]["filaments"][1]["color"] == "#FFFFFF"
+    assert connected.panel.last_state["blockers"] == [
+        {"code": "no_printer", "message": "Every X1C is busy."}
+    ]
+
+
+def test_matching_is_optional(connected: Harness) -> None:
+    connected.server.matchings.append(NetworkError("The connection timed out."))
+    connected.host.selection = selection(filament_colour="#D32F2F;#FFFFFF")
+
+    connected.message("refresh")
+    connected.worker.settle()
+
+    assert connected.app.state.matching is None
+    assert connected.panel.last_state["send"]["enabled"] is True
+
+
+def test_a_selection_with_problems_is_not_matched(connected: Harness) -> None:
+    connected.host.selection = selection(printer_settings_id="Generic printer")
+
+    connected.message("refresh")
+    connected.worker.settle()
+
+    assert len(connected.server.matching_requests) == 1
+    assert connected.app.state.matching is None
+
+
+def test_an_unreadable_selection_keeps_the_last_one(
+    connected: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = connected.app.state.selection
+
+    def unavailable(_keys: object) -> Selection:
+        raise RuntimeError("no preset bundle")
+
+    monkeypatch.setattr(connected.host, "read_selection", unavailable)
+    connected.message("refresh")
+
+    assert connected.app.state.selection is before
+
+
+def test_orca_print_events_warn(connected: Harness) -> None:
+    connected.panel.messages.clear()
+
+    connected.app.on_lifecycle("PrintJobStarted")
+    connected.app.on_lifecycle("ObjectAdded")
+    connected.worker.run()
+
+    assert connected.panel.messages == [{"type": "refresh"}, {"type": "refresh"}]
+    (notification,) = connected.host.notifications
+    assert notification[0] == "warning"
+    assert "Send to Pluraprint" in notification[1]
+
+
+def test_a_closing_panel_does_not_break_the_app(
+    connected: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def closed(_message: dict[str, Any]) -> None:
+        raise RuntimeError("panel destroyed")
+
+    monkeypatch.setattr(connected.panel, "post", closed)
+
+    connected.message("dismiss")
+    connected.app.on_lifecycle("ObjectAdded")
+
+    assert connected.app.state.send == SendState()
+
+
+def test_clear_person_asks_desktop(connected: Harness) -> None:
+    connected.message("clearPerson")
+    connected.worker.run()
+
+    assert connected.channel.cleared == 1
+
+
+def test_unknown_messages_are_ignored(connected: Harness) -> None:
+    before = len(connected.panel.messages)
+
+    connected.panel.on_message({"type": "launchMissiles"})
+    connected.panel.on_message("ready")
+
+    assert len(connected.panel.messages) == before
+
+
+def test_open_panel_shows_an_open_panel_or_opens_a_new_one(connected: Harness) -> None:
+    first = connected.panel
+
+    connected.app.open_panel()
+    assert first.shown == 1
+    assert connected.panel is first
+
+    first.open = False
+    first.on_close()
+    connected.app.open_panel()
+    connected.message("ready")
+
+    assert connected.panel is not first
+    assert connected.panel.last_state["send"]["enabled"] is True
+
+
+def test_stop_stops_the_worker(connected: Harness) -> None:
+    connected.app.stop()
+
+    assert connected.worker.stopped

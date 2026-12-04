@@ -1,0 +1,235 @@
+// Renders the view model the plugin posts ({ type: "state" }) and posts intents back:
+// ready, refresh, send, clearPerson, dismiss and retrySync. Text is always set with
+// textContent; nothing from the plugin is parsed as HTML.
+(function () {
+  "use strict";
+
+  var REFRESH_MS = 2000;
+  var ICONS = {
+    ok: "M3.5 8.5l3 3 6-7",
+    critical: "M8 4.5v4.5M8 11.5v.01",
+    warning: "M8 4.5v4.5M8 11.5v.01",
+  };
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function post(type) {
+    if (window.orca && typeof window.orca.postMessage === "function") {
+      window.orca.postMessage({ type: type });
+    }
+  }
+
+  function element(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function icon(tone) {
+    var path = ICONS[tone];
+    if (!path) return null;
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("class", "status-icon");
+    svg.setAttribute("aria-hidden", "true");
+    var shape = document.createElementNS(ns, "path");
+    shape.setAttribute("d", path);
+    shape.setAttribute("fill", "none");
+    shape.setAttribute("stroke", tone === "ok" ? "var(--ok)" : "var(--critical)");
+    shape.setAttribute("stroke-width", "1.8");
+    shape.setAttribute("stroke-linecap", "round");
+    shape.setAttribute("stroke-linejoin", "round");
+    svg.appendChild(shape);
+    return svg;
+  }
+
+  function setTone(node, base, tone) {
+    node.className = base + (tone ? " tone-" + tone : "");
+  }
+
+  function renderHeader(header) {
+    var parts = [header.station, header.site].filter(Boolean);
+    byId("where").textContent = parts.join(" · ") || header.instance || "";
+    byId("where").title = header.instance || "";
+  }
+
+  function renderNotice(notice) {
+    var node = byId("notice");
+    node.hidden = !notice;
+    if (!notice) return;
+    setTone(node, "notice", notice.tone);
+    node.textContent = notice.text;
+  }
+
+  function renderPerson(person) {
+    var section = byId("person");
+    section.hidden = !person;
+    if (!person) return;
+    section.classList.toggle("anonymous", !person.identified);
+    byId("avatar").textContent = person.identified ? person.name.trim().charAt(0).toUpperCase() : "?";
+    byId("person-name").textContent = person.identified ? person.name : "Nobody identified";
+    byId("person-hint").textContent = person.identified
+      ? "Sending as this person"
+      : "Tap your card, or enter your PIN, at this kiosk.";
+    byId("clear-person").hidden = !person.identified;
+  }
+
+  function valueNode(row, slot) {
+    var value = element("div", "value" + (row.tone === "critical" ? " critical" : ""));
+    var mark = icon(row.tone === "critical" ? "critical" : null);
+    if (slot !== undefined) value.appendChild(element("span", "slot", String(slot)));
+    if (row.swatch) {
+      var swatch = element("span", "swatch");
+      swatch.style.background = row.swatch;
+      swatch.title = row.swatch;
+      value.appendChild(swatch);
+    }
+    var name = element("span", "value-name", row.name);
+    name.title = row.name;
+    value.appendChild(name);
+    if (mark) value.appendChild(mark);
+    return value;
+  }
+
+  function renderJob(job) {
+    var section = byId("job");
+    section.hidden = !job;
+    if (!job) return;
+    var rows = byId("rows");
+    rows.replaceChildren();
+    [job.printer, job.process].forEach(function (row) {
+      rows.appendChild(element("dt", null, row.label));
+      var dd = element("dd");
+      dd.appendChild(valueNode(row));
+      if (row.detail) dd.appendChild(element("div", "detail", row.detail));
+      rows.appendChild(dd);
+    });
+    if (job.filaments.length) {
+      rows.appendChild(element("dt", null, job.filaments.length > 1 ? "Filaments" : "Filament"));
+      var dd = element("dd");
+      job.filaments.forEach(function (row) {
+        dd.appendChild(valueNode(row, job.filaments.length > 1 ? row.slot : undefined));
+      });
+      rows.appendChild(dd);
+    }
+    var matching = byId("matching");
+    matching.hidden = !job.matching;
+    if (job.matching) {
+      setTone(matching, "matching", job.matching.tone);
+      matching.textContent = job.matching.text;
+    }
+  }
+
+  function renderBlockers(blockers, notice) {
+    // A notice already explains a blocker that stops everything.
+    var shown = notice ? blockers.slice(1) : blockers;
+    var section = byId("blockers");
+    section.hidden = shown.length === 0;
+    var list = byId("blocker-list");
+    list.replaceChildren();
+    shown.forEach(function (blocker) {
+      list.appendChild(element("li", null, blocker.message));
+    });
+  }
+
+  function renderSend(send, blockers) {
+    var button = byId("send");
+    var busy = send.phase === "exporting" || send.phase === "uploading" || send.phase === "slicing";
+    button.disabled = !send.enabled;
+    button.setAttribute("aria-busy", busy ? "true" : "false");
+    byId("send-label").textContent = send.label;
+
+    var progress = byId("progress");
+    progress.hidden = !busy;
+    progress.classList.toggle("indeterminate", busy && send.progress === null);
+    byId("progress-bar").style.width = send.progress === null ? "" : Math.round(send.progress * 100) + "%";
+
+    var status = byId("send-status");
+    var text = send.message || "";
+    if (!text && send.phase === "uploading" && send.progress !== null) {
+      text = "Uploading " + Math.round(send.progress * 100) + "%";
+    }
+    if (!text && !send.enabled && !busy && blockers.length) text = blockers[0].message;
+    status.textContent = text;
+    status.className = "send-status" + (send.phase === "failed" ? " critical" : "");
+
+    var result = byId("result");
+    result.hidden = !send.result;
+    if (send.result) {
+      byId("result-title").textContent = send.result.title;
+      var facts = byId("facts");
+      facts.replaceChildren();
+      send.result.facts.forEach(function (fact) {
+        facts.appendChild(element("dt", null, fact.label));
+        facts.appendChild(element("dd", null, fact.value));
+      });
+    }
+  }
+
+  function renderFooter(state) {
+    var sync = byId("sync");
+    sync.textContent = state.sync.text || "";
+    sync.className = "sync" + (state.sync.tone === "warning" ? " warning" : "");
+    byId("retry-sync").hidden = state.sync.tone !== "warning";
+    byId("version").textContent = "v" + state.version;
+  }
+
+  function renderEditing(editing) {
+    var node = byId("editing");
+    node.hidden = !editing;
+    if (editing) node.textContent = editing.text;
+  }
+
+  function render(state) {
+    renderHeader(state.header);
+    renderNotice(state.notice);
+    renderPerson(state.person);
+    renderJob(state.job);
+    renderBlockers(state.blockers, state.notice);
+    renderSend(state.send, state.blockers);
+    renderEditing(state.editing);
+    renderFooter(state);
+  }
+
+  function onMessage(message) {
+    if (!message) return;
+    if (message.type === "state") render(message);
+    else if (message.type === "refresh") post("refresh");
+  }
+
+  function connect(attempt) {
+    if (window.orca && typeof window.orca.onMessage === "function") {
+      window.orca.onMessage(onMessage);
+      post("ready");
+      // Orca sends no event when a filament slot after the first changes, so check often.
+      window.setInterval(function () {
+        if (!document.hidden) post("refresh");
+      }, REFRESH_MS);
+      return;
+    }
+    if (attempt < 200) {
+      window.setTimeout(function () {
+        connect(attempt + 1);
+      }, 25);
+    }
+  }
+
+  byId("send").addEventListener("click", function () {
+    post("send");
+  });
+  byId("clear-person").addEventListener("click", function () {
+    post("clearPerson");
+  });
+  byId("dismiss").addEventListener("click", function () {
+    post("dismiss");
+  });
+  byId("retry-sync").addEventListener("click", function () {
+    post("retrySync");
+  });
+
+  connect(0);
+})();

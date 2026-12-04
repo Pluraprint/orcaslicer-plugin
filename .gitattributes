@@ -1,0 +1,4 @@
+* text=auto eol=lf
+schemas/*.json linguist-generated=true
+src/pluraprint_orcaslicer/contracts.py linguist-generated=true
+src/pluraprint_orcaslicer/_vendor/** linguist-vendored=true

@@ -1,0 +1,149 @@
+"""``Host`` on OrcaSlicer 2.5's ``orca`` module.
+
+Every call into Orca's plugin API lives here. Threading rules (from Orca's bindings):
+
+- ``preset_bundle()``, ``plater()``, ``app_info()`` and ``export_3mf_copy()`` belong to the UI
+  thread; the app calls them only from panel messages, which Orca delivers there.
+- ``preset.bundles.reload_local()`` and ``ui.push_notification()`` marshal to the UI thread
+  and block the caller until it has run them; the app calls them from its worker.
+- ``ui.create_dock_panel()`` and ``panel.post()`` may be called from any thread.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection
+from pathlib import Path, PurePath
+from typing import Any
+
+import orca  # Exists only inside OrcaSlicer; see stubs/orca.
+
+from pluraprint_orcaslicer.constants import PLUGIN_KEY
+from pluraprint_orcaslicer.host import MessageHandler, NotificationLevel
+from pluraprint_orcaslicer.selection import PresetEdits, Selection
+
+PANEL_TITLE = "Pluraprint"
+PANEL_WIDTH = 340
+PANEL_HEIGHT = 600
+
+_LEVELS = {
+    "info": "RegularNotificationLevel",
+    "warning": "WarningNotificationLevel",
+    "error": "ErrorNotificationLevel",
+}
+
+
+class _DockPanel:
+    def __init__(self, handle: Any) -> None:
+        self._handle = handle
+
+    def post(self, message: dict[str, Any]) -> None:
+        self._handle.post(message)
+
+    def show(self) -> None:
+        self._handle.show()
+
+    def is_open(self) -> bool:
+        return bool(self._handle.is_open())
+
+
+class OrcaHost:
+    def __init__(self, module_file: str) -> None:
+        self._module_file = Path(module_file)
+
+    def storage_dir(self) -> Path:
+        try:
+            return Path(orca.host.plugin.storage())
+        except RuntimeError:
+            # Outside a plugin callback Orca cannot tell which plugin is asking.
+            return self._data_dir() / "orca_plugins" / "plugin_data" / PLUGIN_KEY
+
+    def orca_version(self) -> str:
+        return str(orca.host.app_info()["version"])
+
+    def bundle_dir(self, bundle_id: str) -> Path:
+        return self._data_dir() / "user" / self._preset_folder() / "_local" / bundle_id
+
+    def read_selection(self, keys: Collection[str]) -> Selection:
+        bundle = orca.host.preset_bundle()
+        config: dict[str, str] = {}
+        for key in keys:
+            value = bundle.full_config_value(key)
+            if value is not None:
+                config[key] = str(value)
+        plater = orca.host.plater()
+        return Selection(
+            config=config,
+            machine_edits=_edits(bundle.printers),
+            process_edits=_edits(bundle.prints),
+            filament_edits=_edits(bundle.filaments),
+            has_objects=plater.model().object_count() > 0,
+            project_dirty=bool(plater.is_project_dirty()),
+        )
+
+    def export_project(self, path: Path) -> None:
+        orca.host.plater().export_3mf_copy(str(path))
+
+    def reload_bundle(self, bundle_id: str) -> None:
+        orca.host.preset.bundles.reload_local(bundle_id)
+
+    def open_panel(
+        self, html: str, on_message: MessageHandler, on_close: Callable[[], None]
+    ) -> _DockPanel:
+        handle = orca.host.ui.create_dock_panel(
+            html=html,
+            title=PANEL_TITLE,
+            width=PANEL_WIDTH,
+            height=PANEL_HEIGHT,
+            on_message=on_message,
+            on_close=on_close,
+            dock="right",
+        )
+        return _DockPanel(handle)
+
+    def notify(self, level: NotificationLevel, text: str) -> None:
+        levels = orca.host.ui.NotificationLevel
+        orca.host.ui.push_notification(getattr(levels, _LEVELS[level]), text)
+
+    def _data_dir(self) -> Path:
+        """Orca's data directory: the parent of ``orca_plugins``, where the plugin is installed."""
+        parts = self._module_file.resolve().parts
+        if "orca_plugins" not in parts:
+            raise RuntimeError(
+                "The Pluraprint plugin must be installed in OrcaSlicer's orca_plugins"
+            )
+        return Path(*parts[: parts.index("orca_plugins")])
+
+    def _preset_folder(self) -> str:
+        """The active user's preset folder: ``default`` unless signed in to a cloud account.
+
+        Orca does not let plugins read its configuration, so the folder is read from where
+        the loaded user presets live; with none loaded, it is ``default``.
+        """
+        bundle = orca.host.preset_bundle()
+        for collection in (bundle.prints, bundle.filaments, bundle.printers):
+            for index in range(collection.size()):
+                folder = _user_folder(collection.preset(index).file)
+                if folder:
+                    return folder
+        return "default"
+
+
+def _user_folder(file: str) -> str | None:
+    parts = PurePath(file.replace("\\", "/")).parts if file else ()
+    if "user" not in parts:
+        return None
+    index = parts.index("user")
+    return parts[index + 1] if index + 1 < len(parts) else None
+
+
+def _edits(collection: Any) -> PresetEdits | None:
+    edited = collection.get_edited_preset()
+    if not edited.is_dirty:
+        return None
+    saved = collection.get_selected_preset()
+    changes = [
+        (key, value)
+        for key in edited.config_keys()
+        if (value := edited.config_value(key)) is not None and value != saved.config_value(key)
+    ]
+    return PresetEdits(name=str(edited.name), changes=tuple(sorted(changes)))

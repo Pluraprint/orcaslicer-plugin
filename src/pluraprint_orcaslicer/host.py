@@ -1,0 +1,61 @@
+"""What the plugin needs from OrcaSlicer.
+
+``orca_host.OrcaHost`` implements this on the ``orca`` module; tests use a fake. Keeping the
+plugin's logic behind this boundary lets it run and be tested without OrcaSlicer, and keeps
+every call into Orca's API in one place, where its threading rules are documented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+from pluraprint_orcaslicer.selection import Selection
+
+MessageHandler = Callable[[Any], None]
+NotificationLevel = Literal["info", "warning", "error"]
+
+
+class Panel(Protocol):
+    def post(self, message: dict[str, Any]) -> None:
+        """Send a message to the page. Safe from any thread."""
+        ...
+
+    def show(self) -> None: ...
+
+    def is_open(self) -> bool: ...
+
+
+class Host(Protocol):
+    def storage_dir(self) -> Path:
+        """The plugin's own folder, ``<datadir>/orca_plugins/plugin_data/pluraprint``."""
+        ...
+
+    def orca_version(self) -> str:
+        """UI thread only."""
+        ...
+
+    def bundle_dir(self, bundle_id: str) -> Path:
+        """Where Orca loads the local bundle from, for the active preset folder. UI thread only."""
+        ...
+
+    def read_selection(self, keys: Collection[str]) -> Selection:
+        """The selection, with the resolved values of ``keys``. UI thread only."""
+        ...
+
+    def export_project(self, path: Path) -> None:
+        """Write the open project, unsaved edits included, to ``path``. UI thread only."""
+        ...
+
+    def reload_bundle(self, bundle_id: str) -> None:
+        """Reload a local bundle; blocks until Orca's UI thread has. Not from the UI thread."""
+        ...
+
+    def open_panel(
+        self, html: str, on_message: MessageHandler, on_close: Callable[[], None]
+    ) -> Panel: ...
+
+    def notify(self, level: NotificationLevel, text: str) -> None:
+        """Show a notification over the 3D view. Not from the slicing thread."""
+        ...

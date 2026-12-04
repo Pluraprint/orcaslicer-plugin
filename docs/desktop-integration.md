@@ -1,0 +1,59 @@
+# Desktop integration
+
+Pluraprint Desktop installs the plugin, prepares OrcaSlicer before starting it, and serves the
+local channel. This page is the plugin's side of that contract. Paths below are relative to
+OrcaSlicer's data directory.
+
+## Installing and updating
+
+1. Copy the wheel to `orca_plugins/pluraprint.whl`. The file name is the plugin's key.
+2. Remove `orca_plugins/__whl_extracted__/pluraprint_orcaslicer/` if it exists. Orca extracts a
+   wheel only when that folder is missing, so skipping this step keeps the old code running.
+3. Write the plugin's enablement and grants in `orca_plugins/.install_state.json` before Orca
+   starts. Orca denies a permission prompt raised off its UI thread, and the plugin asks from its
+   load path, so the grants must already be there:
+   - `threading`;
+   - `network_http` for `http://127.0.0.1` and the Pluraprint server's origin;
+   - nothing else, and never `full_access`. Orca's data directory, which holds the preset bundle
+     and the plugin's storage, is readable and writable without a grant.
+
+Reinstalling from Orca's Plugins window resets grants; rewrite them on every launch.
+
+## The launch file
+
+Before each start, write `orca_plugins/plugin_data/pluraprint/pluraprint-launch.json`, or set
+`PLURAPRINT_ORCA_LAUNCH` to another path. Its shape is `Launch` in `schemas/protocol-1.json`:
+
+```json
+{
+  "protocol": 1,
+  "mode": "managed",
+  "instance": { "origin": "https://print.example.edu", "name": "Example Makerspace" },
+  "channel": { "url": "http://127.0.0.1:49152", "key": "<43 to 128 URL-safe characters>" },
+  "writtenAt": "2026-12-03T09:00:00Z"
+}
+```
+
+Generate a new channel key for every launch. The plugin refuses a channel that is not plain HTTP
+on `127.0.0.1` with an explicit port.
+
+## The local channel
+
+Every call carries `Authorization: Bearer <channel key>`.
+
+| Call | Purpose |
+| --- | --- |
+| `GET /v1/session[?after=<revision>]` | The current `ChannelSession`. With `after`, held for up to 25 seconds until the revision moves past it, then answered either way |
+| `POST /v1/report` | The plugin's `ChannelReport`: its version, Orca's version, bundle revision, unsaved work and problems |
+| `POST /v1/person/clear` | The person pressed **Not you?** |
+
+The session carries a short-lived server token for the station, the identified person, a sync
+hint that changes whenever preset-relevant data on the server changes, a reset counter for idle
+reset, and the job a project was opened from. The plugin renews the token through the session
+before it expires.
+
+## Presets
+
+The plugin writes its presets to `user/<preset folder>/_local/pluraprint/`. Desktop should not
+write there. Processes reference the slicing check as `pluraprint;;Pluraprint slicing check`, so
+the plugin must be installed and enabled for those presets to slice.

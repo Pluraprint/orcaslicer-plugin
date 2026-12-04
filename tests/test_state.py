@@ -1,0 +1,324 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from pluraprint_orcaslicer.__about__ import __version__
+from pluraprint_orcaslicer.contracts import ChannelSession, ProjectResult, ProjectStatus
+from pluraprint_orcaslicer.launch import Launch
+from pluraprint_orcaslicer.manifest import Manifest
+from pluraprint_orcaslicer.selection import Selection
+from pluraprint_orcaslicer.state import (
+    SendPhase,
+    SendState,
+    State,
+    SyncState,
+    blockers,
+    display_name,
+    view,
+)
+from tests.conftest import full, selection
+
+
+@pytest.fixture
+def ready(
+    launch: Launch, session_doc: ChannelSession, manifest: Manifest, ready_selection: Selection
+) -> State:
+    return State(
+        launch=launch,
+        orca_version="2.5.3",
+        session=session_doc,
+        manifest=manifest,
+        sync=SyncState("synced", None, 1_800_000_000.0),
+        selection=ready_selection,
+        matching={"printers": 3, "message": None},
+    )
+
+
+def codes(state: State) -> list[str]:
+    return [blocker.code for blocker in blockers(state)]
+
+
+def test_not_connected() -> None:
+    state = State(launch_error="This OrcaSlicer isn't connected to Pluraprint.")
+
+    shown = view(state)
+
+    assert codes(state) == ["not_connected"]
+    assert shown["notice"] == {
+        "tone": "critical",
+        "text": "This OrcaSlicer isn't connected to Pluraprint.",
+    }
+    assert shown["header"] == {"instance": None, "station": None, "site": None}
+    assert shown["person"] is None
+    assert shown["job"] is None
+    assert shown["send"]["enabled"] is False
+    assert shown["sync"] == {"tone": "neutral", "text": None}
+    assert shown["editing"] is None
+    assert shown["type"] == "state"
+    assert shown["version"] == __version__
+
+
+def test_not_connected_without_a_reason() -> None:
+    assert blockers(State())[0].message == "Open OrcaSlicer from Pluraprint."
+
+
+def test_unqualified_orca(ready: State) -> None:
+    state = replace(ready, orca_version="2.4.0")
+
+    assert codes(state) == ["orca_unsupported"]
+    assert view(state)["notice"] == {
+        "tone": "critical",
+        "text": "This plugin hasn't been qualified on OrcaSlicer 2.4.0. Use OrcaSlicer 2.5.3.",
+    }
+
+
+def test_unknown_orca_version_is_not_refused(ready: State) -> None:
+    assert blockers(replace(ready, orca_version=None)) == []
+
+
+def test_waiting_for_desktop(launch: Launch) -> None:
+    state = State(launch=launch, orca_version="2.5.3")
+
+    shown = view(state)
+
+    assert codes(state) == ["waiting_for_desktop"]
+    assert shown["notice"] == {"tone": "warning", "text": "Waiting for Pluraprint Desktop…"}
+    assert shown["header"]["instance"] == "Example Makerspace"
+
+
+def test_no_presets_yet(ready: State) -> None:
+    state = replace(ready, manifest=None, sync=SyncState("syncing"))
+
+    shown = view(state)
+
+    assert codes(state) == ["no_presets"]
+    assert shown["notice"] == {"tone": "info", "text": "Loading your printers and materials…"}
+    assert shown["job"] is None
+    assert shown["sync"] == {"tone": "info", "text": "Updating presets…"}
+
+
+def test_no_presets_after_a_failed_sync(ready: State) -> None:
+    state = replace(ready, manifest=None, sync=SyncState("failed", "Pluraprint had a problem."))
+
+    assert view(state)["notice"] == {"tone": "critical", "text": "Pluraprint had a problem."}
+
+
+def test_ready_to_send(ready: State) -> None:
+    shown = view(ready)
+
+    assert blockers(ready) == []
+    assert shown["notice"] is None
+    assert shown["header"] == {
+        "instance": "Example Makerspace",
+        "station": "Kiosk 2",
+        "site": "Main Library",
+    }
+    assert shown["person"] == {"identified": True, "name": "Ada Lovelace"}
+    assert shown["send"] == {
+        "enabled": True,
+        "label": "Send to Pluraprint",
+        "phase": "idle",
+        "progress": None,
+        "message": None,
+        "result": None,
+    }
+    assert shown["sync"] == {"tone": "neutral", "text": "Presets up to date"}
+    assert shown["job"] == {
+        "printer": {
+            "label": "Printer",
+            "name": "Bambu Lab X1C 0.4",
+            "detail": "3 printers at this site",
+            "tone": "ok",
+        },
+        "process": {"label": "Process", "name": "0.20mm Standard", "detail": None, "tone": "ok"},
+        "filaments": [
+            {"slot": 1, "name": "PLA Red", "swatch": "#D32F2F", "tone": "ok"},
+            {"slot": 2, "name": "PETG Any color", "swatch": "#00AE42", "tone": "ok"},
+        ],
+        "matching": {"tone": "ok", "text": "3 printers can take this job"},
+    }
+
+
+def test_blockers_are_ordered(ready: State, session_doc: ChannelSession) -> None:
+    state = replace(
+        ready,
+        channel_error="Can't reach Pluraprint Desktop. Is it running?",
+        session={**session_doc, "person": None},
+        selection=replace(selection(layer_height="0.5"), has_objects=False),
+        matching={"printers": 0, "message": None},
+        send=SendState("uploading", progress=0.5),
+    )
+
+    assert codes(state) == [
+        "desktop_unreachable",
+        "empty_plate",
+        "limit_exceeded",
+        "no_printer",
+        "not_identified",
+        "sending",
+    ]
+    assert view(state)["notice"] == {
+        "tone": "warning",
+        "text": "Can't reach Pluraprint Desktop. Is it running?",
+    }
+    assert view(state)["person"] == {"identified": False, "name": None}
+
+
+def test_no_printer_is_left_out_while_presets_are_wrong(ready: State) -> None:
+    state = replace(
+        ready,
+        selection=selection(printer_settings_id="Generic printer"),
+        matching={"printers": 0, "message": "Nothing fits."},
+    )
+
+    assert codes(state) == ["printer_not_pluraprint"]
+
+
+def test_no_printer_uses_the_server_message(ready: State) -> None:
+    state = replace(ready, matching={"printers": 0, "message": "Every X1C is busy."})
+
+    assert blockers(state)[0].message == "Every X1C is busy."
+    assert view(state)["job"]["matching"] == {"tone": "critical", "text": "Every X1C is busy."}
+
+
+def test_job_rows_mark_problems(ready: State) -> None:
+    state = replace(
+        ready,
+        selection=selection(
+            printer_settings_id="Generic printer",
+            filament_settings_id=f'"{full("PLA Red")}";"Generic PETG"',
+            filament_colour="",
+        ),
+    )
+
+    job = view(state)["job"]
+
+    assert job["printer"] == {
+        "label": "Printer",
+        "name": "Generic printer",
+        "detail": None,
+        "tone": "critical",
+    }
+    assert job["process"]["tone"] == "ok"
+    assert job["filaments"] == [
+        {"slot": 1, "name": "PLA Red", "swatch": "#D32F2F", "tone": "ok"},
+        {"slot": 2, "name": "Generic PETG", "swatch": None, "tone": "critical"},
+    ]
+    assert job["matching"] is None
+
+
+@pytest.mark.parametrize(
+    ("count", "detail", "matching"),
+    [
+        (0, "No printer at this site right now", "No printer at this site can take this job now."),
+        (1, "1 printer at this site", "1 printer can take this job"),
+    ],
+)
+def test_printer_counts(
+    ready: State, manifest: Manifest, count: int, detail: str, matching: str
+) -> None:
+    presets = tuple(
+        replace(p, printers=count) if p.kind == "machine" else p for p in manifest.presets
+    )
+    state = replace(
+        ready,
+        manifest=replace(manifest, presets=presets),
+        matching={"printers": count, "message": None},
+    )
+
+    job = view(state)["job"]
+
+    assert job["printer"]["detail"] == detail
+    assert job["matching"]["text"] == matching
+
+
+@pytest.mark.parametrize(
+    ("phase", "label"),
+    [("exporting", "Preparing project…"), ("uploading", "Uploading…"), ("slicing", "Slicing…")],
+)
+def test_sending(ready: State, phase: SendPhase, label: str) -> None:
+    state = replace(ready, send=SendState(phase, progress=0.25, message="Queued."))
+
+    shown = view(state)
+
+    assert codes(state) == ["sending"]
+    assert shown["send"]["enabled"] is False
+    assert shown["send"]["label"] == label
+    assert shown["send"]["progress"] == 0.25
+    assert shown["send"]["message"] == "Queued."
+    assert shown["notice"] is None
+
+
+def test_failed_send_can_be_retried(ready: State) -> None:
+    state = replace(ready, send=SendState("failed", message="The project is too large to send."))
+
+    send = view(state)["send"]
+
+    assert send["enabled"] is True
+    assert send["message"] == "The project is too large to send."
+    assert send["result"] is None
+
+
+def test_result_card(ready: State, ready_status: ProjectStatus) -> None:
+    state = replace(ready, send=SendState("ready", result=ready_status["result"]))
+
+    assert view(state)["send"]["result"] == {
+        "title": "Sent to Pluraprint",
+        "facts": [
+            {"label": "Job", "value": "#1042"},
+            {"label": "Print time", "value": "1 h 30 min"},
+            {"label": "Material", "value": "23 g"},
+            {"label": "Cost", "value": "1.17 USD"},
+            {"label": "Prints on", "value": "Bambu Lab X1 Carbon, Original Prusa MK4"},
+        ],
+    }
+
+
+def test_result_card_leaves_out_unknown_facts(ready: State) -> None:
+    result: ProjectResult = {
+        "jobId": 7,
+        "models": ["Bambu Lab X1 Carbon"],
+        "durationSeconds": None,
+        "materialGrams": None,
+        "cost": None,
+    }
+    state = replace(ready, send=SendState("ready", result=result))
+
+    assert view(state)["send"]["result"]["facts"] == [{"label": "Job", "value": "#7"}]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [(20, "1 min"), (89, "1 min"), (600, "10 min"), (3600, "1 h"), (5400, "1 h 30 min")],
+)
+def test_duration_formatting(
+    ready: State, ready_status: ProjectStatus, seconds: float, text: str
+) -> None:
+    result = ready_status["result"]
+    assert result is not None
+    state = replace(ready, send=SendState("ready", result={**result, "durationSeconds": seconds}))
+
+    facts = view(state)["send"]["result"]["facts"]
+
+    assert facts[1] == {"label": "Print time", "value": text}
+
+
+def test_editing_note(ready: State, session_doc: ChannelSession) -> None:
+    state = replace(ready, session={**session_doc, "openedJob": {"jobId": 12, "label": "Job #12"}})
+
+    assert view(state)["editing"] == {"text": "Editing a copy of Job #12"}
+
+
+def test_failed_sync_with_presets_is_a_warning(ready: State) -> None:
+    state = replace(ready, sync=SyncState("failed", None))
+
+    assert view(state)["sync"] == {"tone": "warning", "text": "Couldn't update presets."}
+    assert blockers(state) == []
+
+
+def test_display_name() -> None:
+    assert display_name(full("PLA Red")) == "PLA Red"
+    assert display_name("Generic PLA") == "Generic PLA"
+    assert display_name(None) is None

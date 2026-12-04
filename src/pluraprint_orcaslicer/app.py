@@ -1,0 +1,621 @@
+"""The plugin at run time: state, threads, Desktop, the server and the panel.
+
+Threads, and what may run on each:
+
+- **UI thread** (panel messages): reading the selection and exporting the project. Orca only
+  allows these there. Lifecycle events may arrive on any thread, so they ask the page to
+  send a ``refresh`` message back, which arrives on the UI thread.
+- **Channel thread**: long-polls Desktop for the session (tokens, person, sync hint).
+- **Worker thread**: bundle sync, matching, uploads and reports, one at a time.
+- **Slicing thread**: the slicing check, which only reads the current manifest.
+
+State is immutable and replaced under a lock; every change re-renders the panel.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Final, cast
+
+from pluraprint_orcaslicer import declaration as declarations
+from pluraprint_orcaslicer.__about__ import __version__
+from pluraprint_orcaslicer.api import ServerClient
+from pluraprint_orcaslicer.bundle import BundleStore, render
+from pluraprint_orcaslicer.channel import ChannelClient
+from pluraprint_orcaslicer.check import Problem, check
+from pluraprint_orcaslicer.constants import BUNDLE_ID, PROTOCOL
+from pluraprint_orcaslicer.contracts import (
+    ChannelReport,
+    ChannelSession,
+    MatchingRequest,
+    ProjectStatus,
+)
+from pluraprint_orcaslicer.host import Host, Panel
+from pluraprint_orcaslicer.http import HttpClient, HttpError, NetworkError
+from pluraprint_orcaslicer.launch import Launch, LaunchError, launch_path, read_launch
+from pluraprint_orcaslicer.manifest import Manifest
+from pluraprint_orcaslicer.selection import SELECTION_KEYS, Selection
+from pluraprint_orcaslicer.state import SendState, State, SyncState, blockers, view
+from pluraprint_orcaslicer.tls import create_ssl_context
+from pluraprint_orcaslicer.ui import panel_html
+from pluraprint_orcaslicer.worker import Worker
+
+_log = logging.getLogger(__name__)
+
+#: Refresh a server token this long before it expires.
+TOKEN_MARGIN_SECONDS: Final = 30
+#: Give up following a project after this long; the station shows it anyway.
+FOLLOW_SECONDS: Final = 15 * 60
+#: Wait this long after the last sync hint before fetching, so a burst becomes one fetch.
+SYNC_QUIET_SECONDS: Final = 0.5
+MATCHING_QUIET_SECONDS: Final = 0.4
+MAX_BACKOFF_SECONDS: Final = 30.0
+#: Notify about Orca's own Print and Send, which Pluraprint refuses.
+_PRINT_EVENTS: Final = frozenset({"UploadStarted", "PrintJobStarted", "SendJobStarted"})
+
+
+class App:
+    def __init__(
+        self,
+        host: Host,
+        *,
+        worker: Worker | None = None,
+        channel: Callable[[Launch], ChannelClient] = ChannelClient,
+        server: Callable[[Launch, Callable[[bool], str]], ServerClient] | None = None,
+        clock: Callable[[], float] = time.time,
+        run_channel_thread: bool = True,
+    ) -> None:
+        self._host = host
+        self._worker = worker or Worker()
+        self._make_channel = channel
+        self._make_server = server or _default_server
+        self._clock = clock
+        self._run_channel_thread = run_channel_thread
+
+        self._lock = threading.RLock()
+        self._state = State()
+        self._panel: Panel | None = None
+        self._last_view: dict[str, Any] | None = None
+        self._channel: ChannelClient | None = None
+        self._server: ServerClient | None = None
+        self._store: BundleStore | None = None
+        self._storage: Path | None = None
+        self._etag: str | None = None
+        self._stopped = threading.Event()
+        self._sync_pending = False
+        self._sync_failures = 0
+        self._matching_key: tuple[Any, ...] | None = None
+        self._last_report: ChannelReport | None = None
+        self._token_lock = threading.Lock()
+
+    # -- Lifecycle ------------------------------------------------------------------------
+
+    def start(self) -> None:
+        """Called from ``on_load``: read the launch file, start threads, open the panel."""
+        self._storage = self._host.storage_dir()
+        try:
+            launch = read_launch(launch_path(self._storage))
+        except LaunchError as error:
+            self._update(launch_error=str(error))
+        else:
+            self._channel = self._make_channel(launch)
+            self._server = self._make_server(launch, self._token)
+            self._update(launch=launch)
+        self._worker.start()
+        if self._channel is not None and self._run_channel_thread:
+            threading.Thread(
+                target=self._channel_loop, name="pluraprint-channel", daemon=True
+            ).start()
+        self.open_panel()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        self._worker.stop()
+
+    def open_panel(self) -> None:
+        with self._lock:
+            panel = self._panel
+        if panel is not None and panel.is_open():
+            panel.show()
+            return
+        panel = self._host.open_panel(panel_html(), self.on_panel_message, self._on_panel_closed)
+        with self._lock:
+            self._panel = panel
+            self._last_view = None
+
+    def _on_panel_closed(self) -> None:
+        with self._lock:
+            self._panel = None
+
+    @property
+    def state(self) -> State:
+        return self._state
+
+    # -- Panel (UI thread) ----------------------------------------------------------------
+
+    def on_panel_message(self, message: Any) -> None:
+        kind = cast("dict[str, object]", message).get("type") if isinstance(message, dict) else None
+        match kind:
+            case "ready":
+                self._on_ui_ready()
+            case "refresh":
+                self.refresh_selection()
+            case "send":
+                self.send()
+            case "clearPerson":
+                self._worker.submit(self._clear_person)
+            case "dismiss":
+                self._update(send=SendState())
+            case "retrySync":
+                self._schedule_sync(0)
+            case _:
+                _log.debug("panel.unknown_message")
+
+    def _on_ui_ready(self) -> None:
+        """The page loaded. The UI thread is where Orca answers questions about itself."""
+        with self._lock:
+            self._last_view = None
+        if self._state.orca_version is None:
+            try:
+                self._update(orca_version=self._host.orca_version())
+            except Exception:  # noqa: BLE001 - a missing version only skips the check.
+                _log.warning("orca.version_unavailable", exc_info=True)
+        if self._store is None and self._storage is not None and self._state.launch is not None:
+            try:
+                store = BundleStore(self._host.bundle_dir(BUNDLE_ID), self._storage / "bundle")
+            except Exception:  # noqa: BLE001 - reported in the panel instead.
+                _log.exception("bundle.folder_unavailable")
+                self._update(
+                    sync=SyncState("failed", "OrcaSlicer's preset folder isn't available.")
+                )
+            else:
+                self._store = store
+                cached = store.load_manifest()
+                if cached is not None and self._state.manifest is None:
+                    self._etag = _etag(cached.revision)
+                    self._update(manifest=cached)
+                self._schedule_sync(0)
+        self.refresh_selection()
+        self._render(force=True)
+
+    def refresh_selection(self) -> None:
+        """Read what is selected in Orca. UI thread only."""
+        keys: set[str] = set(SELECTION_KEYS)
+        manifest = self._state.manifest
+        if manifest is not None:
+            keys.update(limit.key for preset in manifest.presets for limit in preset.limits)
+        try:
+            selection = self._host.read_selection(sorted(keys))
+        except Exception:  # noqa: BLE001 - keep the last selection.
+            _log.warning("selection.unavailable", exc_info=True)
+            return
+        if selection != self._state.selection:
+            self._update(selection=selection)
+            self._schedule_matching()
+            self._report()
+
+    def on_lifecycle(self, event: str) -> None:
+        """Any thread. Ask the page to call back on the UI thread."""
+        self._post({"type": "refresh"})
+        if event in _PRINT_EVENTS:
+            self._worker.submit(
+                lambda: self._host.notify(
+                    "warning",
+                    "Pluraprint prints only what you send with Send to Pluraprint in the "
+                    "Pluraprint panel.",
+                )
+            )
+
+    # -- Slicing check (slicing thread) ---------------------------------------------------
+
+    def slicing_check(self, read: Callable[[str], str | None]) -> list[Problem]:
+        manifest = self._state.manifest
+        if manifest is None:
+            return [
+                Problem(
+                    "printer_not_pluraprint",
+                    "Pluraprint's presets aren't loaded yet. Wait a moment and slice again.",
+                )
+            ]
+        return check(read, manifest)
+
+    # -- Sending --------------------------------------------------------------------------
+
+    def send(self) -> None:
+        """Export the project and hand it to the worker. UI thread only."""
+        self.refresh_selection()
+        state = self._state
+        if blockers(state) or self._storage is None:
+            self._render()
+            return
+        session = cast("ChannelSession", state.session)
+        person = session["person"]
+        manifest = state.manifest
+        if person is None or manifest is None or state.orca_version is None:
+            return
+        self._update(send=SendState("exporting"))
+        outbox = self._storage / "outbox"
+        path = outbox / f"{uuid.uuid4().hex}.3mf"
+        try:
+            outbox.mkdir(parents=True, exist_ok=True)
+            self._host.export_project(path)
+        except Exception as error:  # noqa: BLE001 - Orca raises RuntimeError and others.
+            _log.warning("send.export_failed", exc_info=True)
+            self._update(send=SendState("failed", message=f"Couldn't prepare the project: {error}"))
+            _remove(path)
+            return
+        opened = session.get("openedJob")
+        selection, orca_version = state.selection, state.orca_version
+        edited_from = opened["jobId"] if opened else None
+        self._worker.submit(
+            lambda: self._upload(
+                path,
+                selection=selection,
+                manifest=manifest,
+                person=person,
+                orca_version=orca_version,
+                edited_from=edited_from,
+            )
+        )
+
+    def _upload(
+        self,
+        path: Path,
+        *,
+        selection: Selection,
+        manifest: Manifest,
+        person: Any,
+        orca_version: str,
+        edited_from: int | None,
+    ) -> None:
+        server = self._server
+        assert server is not None
+        try:
+            declaration = declarations.declaration(
+                selection=selection,
+                manifest=manifest,
+                person=person,
+                orca_version=orca_version,
+                project_sha256=_sha256(path),
+                edited_from_job_id=edited_from,
+            )
+            self._update(send=SendState("uploading", progress=0.0))
+            status = server.upload(path, declaration, progress=self._upload_progress())
+        except declarations.DeclarationError as error:
+            self._update(send=SendState("failed", message=str(error)))
+            return
+        except HttpError as error:
+            self._update(send=SendState("failed", message=error.message))
+            return
+        except NetworkError as error:
+            self._update(send=SendState("failed", message=f"Couldn't reach Pluraprint. {error}"))
+            return
+        finally:
+            _remove(path)
+        self._follow(status, deadline=self._clock() + FOLLOW_SECONDS)
+
+    def _upload_progress(self) -> Callable[[int, int], None]:
+        last = -1
+
+        def progress(sent: int, total: int) -> None:
+            nonlocal last
+            percent = int(sent * 100 / total) if total else 100
+            if percent != last:
+                last = percent
+                self._update(send=SendState("uploading", progress=percent / 100))
+
+        return progress
+
+    def _follow(self, status: ProjectStatus, deadline: float) -> None:
+        match status["state"]:
+            case "ready":
+                result = status.get("result")
+                self._update(send=SendState("ready", message=status.get("message"), result=result))
+                if result is not None:
+                    self._host.notify("info", f"Sent to Pluraprint as job #{result['jobId']}.")
+            case "failed":
+                message = status.get("message") or "Pluraprint couldn't slice this project."
+                self._update(send=SendState("failed", message=message))
+            case _:
+                self._update(send=SendState("slicing", message=status.get("message")))
+                if self._clock() >= deadline:
+                    self._update(
+                        send=SendState(
+                            "failed",
+                            message="Pluraprint is still working on this project. "
+                            "Check the station screen for its status.",
+                        )
+                    )
+                    return
+                delay = float(status.get("retryAfterSeconds") or 2)
+                self._worker.submit_later(delay, lambda: self._poll(status["id"], deadline))
+
+    def _poll(self, project_id: str, deadline: float) -> None:
+        server = self._server
+        if server is None:
+            return
+        try:
+            status = server.project(project_id)
+        except HttpError as error:
+            self._update(send=SendState("failed", message=error.message))
+            return
+        except NetworkError:
+            if self._clock() < deadline:
+                self._worker.submit_later(5, lambda: self._poll(project_id, deadline))
+            return
+        self._follow(status, deadline)
+
+    # -- Desktop --------------------------------------------------------------------------
+
+    def _channel_loop(self) -> None:
+        channel = self._channel
+        assert channel is not None
+        after: int | None = None
+        backoff = 1.0
+        while not self._stopped.is_set():
+            try:
+                session = channel.session(after)
+            except (NetworkError, HttpError) as error:
+                if isinstance(error, HttpError) and error.status in (401, 403):
+                    message = (
+                        "Pluraprint Desktop didn't accept this plugin. "
+                        "Restart OrcaSlicer from Desktop."
+                    )
+                else:
+                    message = "Can't reach Pluraprint Desktop. Is it running?"
+                self._update(channel_error=message)
+                after = None
+                self._stopped.wait(backoff)
+                backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+                continue
+            except Exception:  # noqa: BLE001 - a malformed answer must not end the loop.
+                _log.exception("channel.session_failed")
+                self._stopped.wait(backoff)
+                backoff = min(backoff * 2, MAX_BACKOFF_SECONDS)
+                continue
+            backoff = 1.0
+            self.apply_session(session)
+            after = session["revision"]
+
+    def apply_session(self, session: ChannelSession) -> None:
+        previous = self._state.session
+        changes: dict[str, Any] = {"session": session, "channel_error": None}
+        if previous is not None and session["resets"] != previous["resets"]:
+            changes.update(send=SendState(), matching=None)
+        self._update(**changes)
+        if "matching" in changes:
+            self._rematch()
+        if previous is None or session["syncHint"] != previous["syncHint"]:
+            self._schedule_sync(SYNC_QUIET_SECONDS)
+        self._report()
+
+    def _token(self, refresh: bool) -> str:
+        with self._token_lock:
+            session = self._state.session
+            if refresh or session is None or self._expiring(session):
+                channel = self._channel
+                if channel is None:
+                    raise NetworkError("Pluraprint Desktop isn't connected.")
+                session = channel.session()
+                self.apply_session(session)
+            return session["server"]["token"]
+
+    def _expiring(self, session: ChannelSession) -> bool:
+        try:
+            expires = datetime.fromisoformat(session["server"]["expiresAt"]).timestamp()
+        except ValueError:
+            return True
+        return expires - self._clock() < TOKEN_MARGIN_SECONDS
+
+    def _clear_person(self) -> None:
+        if self._channel is None:
+            return
+        try:
+            self._channel.clear_person()
+        except (NetworkError, HttpError):
+            _log.warning("channel.clear_person_failed")
+
+    def _report(self) -> None:
+        state = self._state
+        if self._channel is None or state.session is None:
+            return
+        problems = [problem.code for problem in state.problems()][:20]
+        if state.sync.status == "failed":
+            problems.insert(0, "bundle_sync_failed")
+        report: ChannelReport = {
+            "plugin": {"version": __version__},
+            "orca": {"version": state.orca_version or "unknown", "qualified": state.qualified},
+            "bundleRevision": state.manifest.revision if state.manifest else None,
+            "project": {
+                "dirty": state.selection.project_dirty,
+                "hasObjects": state.selection.has_objects,
+            },
+            "problems": problems[:20],
+        }
+        with self._lock:
+            if report == self._last_report:
+                return
+            self._last_report = report
+        channel = self._channel
+
+        def send_report() -> None:
+            try:
+                channel.report(report)
+            except (NetworkError, HttpError):
+                with self._lock:
+                    self._last_report = None
+
+        self._worker.submit(send_report)
+
+    # -- Presets --------------------------------------------------------------------------
+
+    def _schedule_sync(self, delay: float) -> None:
+        with self._lock:
+            if self._sync_pending or self._store is None or self._server is None:
+                return
+            self._sync_pending = True
+        self._worker.submit_later(delay, self._sync)
+
+    def _sync(self) -> None:
+        with self._lock:
+            self._sync_pending = False
+        store, server = self._store, self._server
+        if store is None or server is None or self._state.session is None:
+            return
+        self._update(sync=replace(self._state.sync, status="syncing"))
+        try:
+            answer = server.bundle(self._etag, self._state.orca_version)
+            if answer.bundle is not None:
+                bundle = answer.bundle
+                if bundle.get("protocol") != PROTOCOL:
+                    raise _SyncError(
+                        "This Pluraprint server needs a newer Pluraprint plugin. "
+                        "Update Pluraprint Desktop."
+                    )
+                previous = self._state.manifest
+                try:
+                    rendered = render(
+                        bundle,
+                        previous=previous,
+                        previous_files=store.read_files(previous) if previous else None,
+                        in_use=self._state.selection.names_in_use(),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    _log.exception("bundle.render_failed")
+                    raise _SyncError(
+                        "Pluraprint sent presets this plugin can't read. Update Pluraprint Desktop."
+                    ) from None
+                store.write(rendered)
+                try:
+                    self._host.reload_bundle(BUNDLE_ID)
+                except RuntimeError as error:
+                    raise _SyncError(f"OrcaSlicer didn't load the new presets: {error}") from None
+                self._etag = answer.etag or _etag(bundle["revision"])
+                self._update(manifest=rendered.manifest)
+                self._post({"type": "refresh"})
+                # Availability may have changed even when the selection didn't.
+                self._rematch()
+        except (_SyncError, HttpError, NetworkError) as error:
+            message = error.message if isinstance(error, HttpError) else str(error)
+            self._sync_failures += 1
+            self._update(sync=SyncState("failed", message, self._state.sync.checked_at))
+            retry = min(2.0**self._sync_failures, MAX_BACKOFF_SECONDS * 4)
+            self._schedule_sync(retry)
+        except OSError as error:
+            _log.exception("bundle.write_failed")
+            self._update(
+                sync=SyncState(
+                    "failed",
+                    f"Couldn't write presets ({error.strerror}).",
+                    self._state.sync.checked_at,
+                )
+            )
+        else:
+            self._sync_failures = 0
+            self._update(sync=SyncState("synced", None, self._clock()))
+        self._report()
+
+    # -- Matching -------------------------------------------------------------------------
+
+    def _rematch(self) -> None:
+        with self._lock:
+            self._matching_key = None
+        self._schedule_matching()
+
+    def _schedule_matching(self) -> None:
+        state = self._state
+        if self._server is None or state.manifest is None or state.problems():
+            with self._lock:
+                self._matching_key = None
+            if state.matching is not None:
+                self._update(matching=None)
+            return
+        try:
+            request = declarations.matching_request(state.selection, state.manifest)
+        except declarations.DeclarationError:
+            return
+        key = _matching_key(request)
+        with self._lock:
+            if key == self._matching_key:
+                return
+            self._matching_key = key
+        self._worker.submit_later(MATCHING_QUIET_SECONDS, lambda: self._match(request, key))
+
+    def _match(self, request: MatchingRequest, key: tuple[Any, ...]) -> None:
+        server = self._server
+        if server is None or key != self._matching_key:
+            return
+        try:
+            matching = server.matching(request)
+        except (HttpError, NetworkError):
+            _log.info("matching.unavailable")
+            matching = None
+        if key == self._matching_key:
+            self._update(matching=matching)
+
+    # -- Rendering ------------------------------------------------------------------------
+
+    def _update(self, **changes: Any) -> None:
+        with self._lock:
+            self._state = replace(self._state, **changes)
+        self._render()
+
+    def _render(self, *, force: bool = False) -> None:
+        rendered = view(self._state)
+        with self._lock:
+            if not force and rendered == self._last_view:
+                return
+            self._last_view = rendered
+        self._post(rendered)
+
+    def _post(self, message: dict[str, Any]) -> None:
+        panel = self._panel
+        if panel is None:
+            return
+        try:
+            panel.post(message)
+        except Exception:  # noqa: BLE001 - a closing panel must not break the caller.
+            _log.debug("panel.post_failed", exc_info=True)
+
+
+class _SyncError(Exception):
+    pass
+
+
+def _default_server(launch: Launch, token: Callable[[bool], str]) -> ServerClient:
+    return ServerClient(launch.origin, token, HttpClient(ssl_context=create_ssl_context()))
+
+
+def _matching_key(request: MatchingRequest) -> tuple[Any, ...]:
+    return (
+        request["machine"],
+        request["process"],
+        tuple((slot["slot"], slot["ref"], slot["color"]) for slot in request["filaments"]),
+    )
+
+
+def _etag(revision: str) -> str:
+    return f'"{revision}"'
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _remove(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        _log.warning("outbox.remove_failed")
