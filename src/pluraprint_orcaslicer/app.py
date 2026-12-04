@@ -75,6 +75,7 @@ class App:
         server: Callable[[Launch, Callable[[bool], str]], ServerClient] | None = None,
         clock: Callable[[], float] = time.time,
         run_channel_thread: bool = True,
+        detached: Callable[[Callable[[], None]], None] | None = None,
     ) -> None:
         self._host = host
         self._worker = worker or Worker()
@@ -82,6 +83,7 @@ class App:
         self._make_server = server or _default_server
         self._clock = clock
         self._run_channel_thread = run_channel_thread
+        self._detached = detached or _run_detached
 
         self._lock = threading.RLock()
         self._state = State()
@@ -143,6 +145,8 @@ class App:
         self._tab.on_message(message)
 
     def open_panel(self) -> None:
+        """Show the panel, opening it again if it was closed. Any thread with the plugin's
+        identity (see ``Host.open_panel``)."""
         with self._lock:
             panel = self._panel
         if panel is not None and panel.is_open():
@@ -153,9 +157,32 @@ class App:
             self._panel = panel
             self._last_view = None
 
+    def request_attention(self) -> None:
+        """The plugin needs the person, for example to explain why Orca's Print can't go ahead:
+        bring the panel back even if they closed it. Nothing else reopens a closed panel."""
+        self.open_panel()
+
     def _on_panel_closed(self) -> None:
+        """The person closed the panel (Orca's UI thread). Leave it closed, and say how to get
+        it back."""
         with self._lock:
             self._panel = None
+        if self._stopped.is_set():
+            return
+        # Orca's notification blocks until its UI thread shows it; this is that thread.
+        self._worker.submit(
+            lambda: self._host.notify(
+                "info",
+                "The Pluraprint panel is closed.",
+                link="Show it",
+                on_link=self._show_panel_from_link,
+            )
+        )
+
+    def _show_panel_from_link(self) -> None:
+        """Orca's UI thread, outside any plugin call: open the panel from the plugin's own
+        thread so Orca files it under this plugin."""
+        self._detached(self.open_panel)
 
     @property
     def state(self) -> State:
@@ -634,6 +661,10 @@ class App:
 
 class _SyncError(Exception):
     pass
+
+
+def _run_detached(task: Callable[[], None]) -> None:
+    threading.Thread(target=task, name="pluraprint-panel", daemon=True).start()
 
 
 def _default_server(launch: Launch, token: Callable[[bool], str]) -> ServerClient:

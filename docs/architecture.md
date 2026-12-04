@@ -56,6 +56,19 @@ model whenever the state changes.
 Orca can drop a post sent before the page has loaded, so the page always starts the conversation
 with `ready`.
 
+## The panel
+
+The panel opens as a dock pane under the 3D view, 92 DIPs tall, where the page shows a one-row
+bar; docked at a side or made taller, it shows the full layout. Both are CSS layouts of the same
+view model, chosen by the viewport's height and aspect, so `view()` carries a one-line `summary`
+for the bar. Orca remembers where the person left the pane.
+
+Closing the pane calls `on_close` on Orca's UI thread. The app leaves it closed and pushes a
+notification with a **Show it** link. Orca files a pane under the plugin that is running on the
+thread that opens it, so the link's callback, which runs on the UI thread outside any plugin call,
+opens the pane from a short-lived plugin thread. Only the printer agent's Print and Send reopen a
+closed pane on their own (`App.request_attention`).
+
 ## Presets
 
 The server's bundle lists every preset this station may use, with Orca settings, the machines a

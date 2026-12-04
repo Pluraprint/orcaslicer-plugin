@@ -3,9 +3,10 @@
 Prepare a print in OrcaSlicer and send it to [Pluraprint](https://pluraprint.com), with your
 organization's printers, materials and print qualities already loaded.
 
-The plugin adds a **Pluraprint** panel beside Orca's 3D view. It shows who is sending, which
+The plugin adds a **Pluraprint** bar under Orca's 3D view. It shows who is sending, which
 Pluraprint printer, process and filaments are selected, and how many printers at your site can
-take the job. **Send to Pluraprint** stays disabled, with the reason, until the job is one
+take the job; dock it at a side or make it taller for the full panel. If you close it, the
+notification that follows brings it back with **Show it**. **Send to Pluraprint** stays disabled, with the reason, until the job is one
 Pluraprint would accept. A **Pluraprint** tab after Orca's own shows your station's Pluraprint
 pages: requests, jobs, and the job you just sent, ready for its owner, colors and approval.
 

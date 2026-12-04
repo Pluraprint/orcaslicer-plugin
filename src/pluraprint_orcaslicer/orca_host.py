@@ -7,6 +7,12 @@ Every call into Orca's plugin API lives here. Threading rules (from Orca's bindi
 - ``preset.bundles.reload_local()`` and ``ui.push_notification()`` marshal to the UI thread
   and block the caller until it has run them; the app calls them from its worker.
 - ``ui.create_dock_panel()`` and ``panel.post()`` may be called from any thread.
+  ``create_dock_panel()`` files the panel under the plugin that is running on the calling
+  thread, which is how Orca remembers its layout and closes it when the plugin unloads, so the
+  app opens it only from its own threads or from Orca's calls into the plugin, never from a
+  bare UI callback such as a notification link.
+- A panel's ``on_close`` and a notification's ``on_click`` run on the UI thread
+  (``src/slic3r/plugin/host/PluginHostUi.cpp``).
 """
 
 from __future__ import annotations
@@ -22,8 +28,11 @@ from pluraprint_orcaslicer.host import MessageHandler, NotificationLevel
 from pluraprint_orcaslicer.selection import PresetEdits, Selection
 
 PANEL_TITLE = "Pluraprint"
-PANEL_WIDTH = 340
-PANEL_HEIGHT = 600
+#: The panel opens as a compact bar under the 3D view; the person can dock it at a side or float
+#: it, and Orca restores where they left it. Sizes are in DIPs; a bottom dock uses the height.
+PANEL_DOCK = "bottom"
+PANEL_WIDTH = 720
+PANEL_HEIGHT = 92
 
 _LEVELS = {
     "info": "RegularNotificationLevel",
@@ -96,13 +105,28 @@ class OrcaHost:
             height=PANEL_HEIGHT,
             on_message=on_message,
             on_close=on_close,
-            dock="right",
+            dock=PANEL_DOCK,
         )
         return _DockPanel(handle)
 
-    def notify(self, level: NotificationLevel, text: str) -> None:
+    def notify(
+        self,
+        level: NotificationLevel,
+        text: str,
+        *,
+        link: str | None = None,
+        on_link: Callable[[], None] | None = None,
+    ) -> None:
         levels = orca.host.ui.NotificationLevel
-        orca.host.ui.push_notification(getattr(levels, _LEVELS[level]), text)
+        if link is None or on_link is None:
+            orca.host.ui.push_notification(getattr(levels, _LEVELS[level]), text)
+            return
+
+        def clicked() -> bool:
+            on_link()
+            return True  # Close the notification.
+
+        orca.host.ui.push_notification(getattr(levels, _LEVELS[level]), text, link, clicked)
 
     def _data_dir(self) -> Path:
         """Orca's data directory: the parent of ``orca_plugins``, where the plugin is installed."""

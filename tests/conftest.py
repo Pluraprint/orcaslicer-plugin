@@ -157,6 +157,8 @@ class FakeHost:
         self.exported: list[Path] = []
         self.reloads: list[str] = []
         self.notifications: list[tuple[NotificationLevel, str]] = []
+        #: Links shown in notifications, by notification text.
+        self.links: dict[str, tuple[str, Callable[[], None]]] = {}
         self.panel: FakePanel | None = None
 
     def storage_dir(self) -> Path:
@@ -190,8 +192,17 @@ class FakeHost:
         self.panel = FakePanel(html, on_message, on_close)
         return self.panel
 
-    def notify(self, level: NotificationLevel, text: str) -> None:
+    def notify(
+        self,
+        level: NotificationLevel,
+        text: str,
+        *,
+        link: str | None = None,
+        on_link: Callable[[], None] | None = None,
+    ) -> None:
         self.notifications.append((level, text))
+        if link is not None and on_link is not None:
+            self.links[text] = (link, on_link)
 
 
 @pytest.fixture

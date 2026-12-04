@@ -230,6 +230,7 @@ def make_harness(
         server=make_server,
         clock=clock,
         run_channel_thread=run_channel_thread,
+        detached=lambda task: task(),
     )
     return Harness(host, worker, channel, server, clock, bundle, app)
 
@@ -910,6 +911,56 @@ def test_open_panel_shows_an_open_panel_or_opens_a_new_one(connected: Harness) -
 
     assert connected.panel is not first
     assert connected.panel.last_state["send"]["enabled"] is True
+
+
+def close_panel(harness: Harness) -> FakePanel:
+    """The person closes the panel; Orca calls ``on_close`` on its UI thread."""
+    panel = harness.panel
+    panel.open = False
+    panel.on_close()
+    return panel
+
+
+def test_closing_the_panel_says_how_to_get_it_back(connected: Harness) -> None:
+    closed = close_panel(connected)
+    connected.worker.run()
+
+    link, show = connected.host.links["The Pluraprint panel is closed."]
+    assert link == "Show it"
+    assert connected.panel is closed
+
+    show()
+    connected.message("ready")
+
+    assert connected.panel is not closed
+    assert connected.panel.last_state["send"]["enabled"] is True
+
+
+def test_a_closed_panel_stays_closed(connected: Harness) -> None:
+    closed = close_panel(connected)
+    before = len(closed.messages)
+
+    connected.app.on_lifecycle("ObjectAdded")
+    connected.app.apply_session(connected.channel.current)
+    connected.worker.settle()
+
+    assert connected.panel is closed
+    assert len(closed.messages) == before
+
+
+def test_attention_reopens_a_closed_panel(connected: Harness) -> None:
+    closed = close_panel(connected)
+
+    connected.app.request_attention()
+
+    assert connected.panel is not closed
+
+
+def test_no_notice_when_the_plugin_stops(connected: Harness) -> None:
+    connected.app.stop()
+    close_panel(connected)
+
+    assert connected.host.links == {}
 
 
 def test_stop_stops_the_worker(connected: Harness) -> None:

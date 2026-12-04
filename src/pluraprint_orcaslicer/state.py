@@ -133,11 +133,13 @@ def display_name(name: str | None) -> str | None:
 def view(state: State) -> dict[str, Any]:
     """The panel's view model: plain data, every string ready to show."""
     found = blockers(state)
+    notice = _notice(state, found)
     return {
         "type": "state",
         "version": __version__,
         "header": _header(state),
-        "notice": _notice(state, found),
+        "notice": notice,
+        "summary": _summary(state, found, notice),
         "person": _person(state),
         "job": _job(state) if state.manifest is not None and state.session is not None else None,
         "blockers": [{"code": b.code, "message": b.message} for b in found],
@@ -173,6 +175,34 @@ def _notice(state: State, found: list[Blocker]) -> dict[str, Any] | None:
             "text": first.message,
         }
     return None
+
+
+def _summary(
+    state: State, found: list[Blocker], notice: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The one line the compact bar has room for: what matters most right now."""
+    send = state.send
+    if send.phase == "ready" and send.result is not None:
+        return None  # The result line takes its place.
+    if send.phase == "failed" and send.message:
+        return {"tone": "critical", "text": send.message}
+    if send.busy:
+        return {"tone": "info", "text": send.message or _busy_text(send)}
+    waiting = [blocker for blocker in found if blocker.code != "sending"]
+    if waiting:
+        tone = notice["tone"] if notice is not None else "warning"
+        return {"tone": tone, "text": waiting[0].message}
+    return _matching(state)
+
+
+def _busy_text(send: SendState) -> str:
+    if send.phase == "uploading" and send.progress is not None:
+        return f"Uploading {round(send.progress * 100)}%"
+    if send.phase == "slicing":
+        return "Pluraprint is slicing the project…"
+    if send.phase == "uploading":
+        return "Uploading…"
+    return "Preparing the project…"
 
 
 def _person(state: State) -> dict[str, Any] | None:
@@ -299,7 +329,10 @@ def _result(result: ProjectResult, *, station_tab: bool) -> dict[str, Any]:
     if len(models) > 1:
         facts.append({"label": "Prints on", "value": ", ".join(models)})
     hint = "Finish it in the Pluraprint tab: owner, colors and approval." if station_tab else None
-    return {"title": "Sent to Pluraprint", "facts": facts, "hint": hint}
+    line = f"Sent · Job #{result['jobId']}"
+    if station_tab:
+        line += " · Finish in the Pluraprint tab"
+    return {"title": "Sent to Pluraprint", "facts": facts, "hint": hint, "line": line}
 
 
 def _duration(seconds: float) -> str:

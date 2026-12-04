@@ -1,6 +1,7 @@
-// Renders the view model the plugin posts ({ type: "state" }) and posts intents back:
-// ready, refresh, send, clearPerson, dismiss and retrySync. Text is always set with
-// textContent; nothing from the plugin is parsed as HTML.
+// Renders the view model the plugin posts ({ type: "state" }) twice, as the full layout and as
+// the compact bar (CSS shows one by the panel's size), and posts intents back: ready, refresh,
+// send, clearPerson, dismiss and retrySync. Text is always set with textContent; nothing from
+// the plugin is parsed as HTML.
 (function () {
   "use strict";
 
@@ -187,7 +188,94 @@
     if (editing) node.textContent = editing.text;
   }
 
+  // -- The compact bar ----------------------------------------------------------------------
+
+  function chip(label, text, critical, swatches) {
+    var node = element("li", "chip" + (critical ? " critical" : ""));
+    node.title = label + ": " + text;
+    node.appendChild(element("span", "visually-hidden", label + ": "));
+    (swatches || []).forEach(function (color) {
+      var swatch = element("span", "swatch");
+      swatch.style.background = color;
+      swatch.setAttribute("aria-hidden", "true");
+      node.appendChild(swatch);
+    });
+    node.appendChild(element("span", "chip-name", text));
+    var mark = icon(critical ? "critical" : null);
+    if (mark) node.appendChild(mark);
+    return node;
+  }
+
+  function renderBarPerson(person) {
+    var node = byId("bar-person");
+    node.hidden = !person;
+    if (!person) return;
+    node.classList.toggle("anonymous", !person.identified);
+    var name = byId("bar-person-name");
+    name.textContent = person.identified ? person.name : "Identify yourself";
+    name.title = person.identified
+      ? "Sending as " + person.name
+      : "Tap your card, or enter your PIN, at this kiosk.";
+    byId("bar-clear-person").hidden = !person.identified;
+  }
+
+  function renderBarJob(job) {
+    var chips = byId("bar-chips");
+    chips.hidden = !job;
+    chips.replaceChildren();
+    if (!job) return;
+    chips.appendChild(chip("Printer", job.printer.name, job.printer.tone === "critical"));
+    chips.appendChild(chip("Process", job.process.name, job.process.tone === "critical"));
+    if (job.filaments.length) {
+      var names = job.filaments.map(function (row) {
+        return row.name;
+      });
+      var text = names[0] + (names.length > 1 ? " +" + (names.length - 1) : "");
+      var critical = job.filaments.some(function (row) {
+        return row.tone === "critical";
+      });
+      var swatches = job.filaments
+        .map(function (row) {
+          return row.swatch;
+        })
+        .filter(Boolean);
+      var node = chip(names.length > 1 ? "Filaments" : "Filament", text, critical, swatches);
+      node.title = (names.length > 1 ? "Filaments: " : "Filament: ") + names.join(", ");
+      chips.appendChild(node);
+    }
+  }
+
+  function renderBarSend(state) {
+    var send = state.send;
+    var busy = send.phase === "exporting" || send.phase === "uploading" || send.phase === "slicing";
+    var result = send.result;
+
+    var line = byId("bar-line");
+    var summary = result ? { tone: "ok", text: result.line } : state.summary;
+    line.textContent = summary ? summary.text : "";
+    line.title = summary ? summary.text : "";
+    setTone(line, "bar-line", summary ? summary.tone : null);
+
+    var button = byId("bar-send");
+    button.disabled = !send.enabled;
+    button.setAttribute("aria-busy", busy ? "true" : "false");
+    byId("bar-send-label").textContent = send.label;
+    var progress = byId("bar-progress");
+    progress.hidden = !busy;
+    progress.classList.toggle("indeterminate", busy && send.progress === null);
+    byId("bar-progress-bar").style.width =
+      send.progress === null ? "" : Math.round(send.progress * 100) + "%";
+    byId("bar-dismiss").hidden = !result;
+  }
+
+  function renderBar(state) {
+    renderBarPerson(state.person);
+    renderBarJob(state.job);
+    renderBarSend(state);
+  }
+
   function render(state) {
+    renderBar(state);
     renderHeader(state.header);
     renderNotice(state.notice);
     renderPerson(state.person);
@@ -221,14 +309,17 @@
     }
   }
 
-  byId("send").addEventListener("click", function () {
-    post("send");
-  });
-  byId("clear-person").addEventListener("click", function () {
-    post("clearPerson");
-  });
-  byId("dismiss").addEventListener("click", function () {
-    post("dismiss");
+  [
+    ["send", "send"],
+    ["bar-send", "send"],
+    ["clear-person", "clearPerson"],
+    ["bar-clear-person", "clearPerson"],
+    ["dismiss", "dismiss"],
+    ["bar-dismiss", "dismiss"],
+  ].forEach(function (pair) {
+    byId(pair[0]).addEventListener("click", function () {
+      post(pair[1]);
+    });
   });
   byId("retry-sync").addEventListener("click", function () {
     post("retrySync");

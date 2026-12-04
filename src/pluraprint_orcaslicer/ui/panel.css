@@ -452,6 +452,178 @@ button:focus-visible {
   color: var(--warning);
 }
 
+/* Compact bar
+   The panel opens as a short bar docked under the 3D view. When it is short, one row replaces the
+   header, content and footer; docked at a side or made taller, the full layout comes back. */
+
+.bar {
+  display: none;
+}
+
+@media (max-height: 220px), (max-height: 320px) and (min-aspect-ratio: 3/1) {
+  .header,
+  .content,
+  .footer {
+    display: none;
+  }
+
+  .bar {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    padding: 0 12px;
+  }
+}
+
+.bar-person {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 22%;
+  min-width: 0;
+}
+
+.bar-person-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.bar-person.anonymous .bar-person-name {
+  color: var(--warning);
+  font-weight: 500;
+}
+
+.chips {
+  flex: 0 1 auto;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: hidden;
+}
+
+.chip {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 48px;
+  max-width: 200px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.chip.critical {
+  border-color: color-mix(in srgb, var(--critical) 45%, transparent);
+  background: var(--critical-bg);
+  color: var(--critical);
+}
+
+.chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip .swatch {
+  width: 10px;
+  height: 10px;
+}
+
+.bar-line {
+  flex: 1 1 0;
+  min-width: 80px;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+/* Toned text without the banner background the tone classes give elsewhere. */
+.bar-line[class*="tone-"] {
+  background: none;
+}
+.bar-line.tone-ok {
+  color: var(--ok);
+}
+.bar-line.tone-warning {
+  color: var(--warning);
+}
+.bar-line.tone-critical {
+  color: var(--critical);
+}
+.bar-line.tone-info {
+  color: var(--info);
+}
+
+.bar-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bar-send {
+  position: relative;
+  width: auto;
+  min-height: 34px;
+  padding: 6px 16px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.bar-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+/* The button is disabled while sending, so the bar uses the accent on the muted button. */
+.bar-progress .progress-bar {
+  display: block;
+}
+
+.bar-progress.indeterminate .progress-bar {
+  width: 35%;
+  animation: slide 1.2s ease-in-out infinite;
+}
+
+/* A narrow floating bar keeps the person, the line and Send; the full layout shows the job. */
+@media (max-width: 560px) {
+  .chips {
+    display: none;
+  }
+}
+
+/* Text only for assistive technology. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

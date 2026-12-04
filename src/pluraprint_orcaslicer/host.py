@@ -54,8 +54,25 @@ class Host(Protocol):
 
     def open_panel(
         self, html: str, on_message: MessageHandler, on_close: Callable[[], None]
-    ) -> Panel: ...
+    ) -> Panel:
+        """Open the panel, where the person left it last time. Any thread with the plugin's
+        identity: one of the plugin's own threads or an Orca callback into the plugin.
 
-    def notify(self, level: NotificationLevel, text: str) -> None:
-        """Show a notification over the 3D view. Not from the slicing thread."""
+        Orca calls ``on_close`` on its UI thread when the person closes the panel.
+        """
+        ...
+
+    def notify(
+        self,
+        level: NotificationLevel,
+        text: str,
+        *,
+        link: str | None = None,
+        on_link: Callable[[], None] | None = None,
+    ) -> None:
+        """Show a notification over the 3D view, with an optional link. Not from the slicing thread.
+
+        Orca calls ``on_link`` on its UI thread when the link is clicked, and closes the
+        notification.
+        """
         ...

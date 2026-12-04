@@ -10,8 +10,20 @@ version.
 ## Loading
 
 - [ ] Installed as `pluraprint.whl` with grants pre-written, Orca loads the plugin without asking
-      for permission, and the panel opens docked on the right once the 3D view shows.
+      for permission, and the panel opens as a one-row bar docked under the 3D view once the 3D
+      view shows.
+- [ ] The bar shows the person (or **Identify yourself**), the printer, process and filament chips
+      with swatches, one line of what matters most and **Send to Pluraprint**, at 1 080p and at a
+      narrow window width; a send shows its progress in the button, then the result line with
+      **Done**.
+- [ ] Docking the panel at the left or right, or dragging it taller, shows the full layout;
+      docking it back at the bottom shows the bar. Orca restores the last layout after a restart.
+- [ ] Closing the panel shows "The Pluraprint panel is closed." with **Show it**, which reopens it
+      where it was. Nothing else reopens it, apart from Orca's Print or Send with the Pluraprint
+      printer agent.
 - [ ] Closing the panel and running **Pluraprint** from Orca's plugin menu brings it back.
+- [ ] After reopening from the notification, disabling the plugin closes the panel (Orca filed it
+      under the plugin).
 - [ ] After replacing the wheel and removing `__whl_extracted__/pluraprint_orcaslicer`, Orca runs
       the new version (the panel footer shows it).
 - [ ] With no launch file, the panel says to open OrcaSlicer from Pluraprint and nothing else
