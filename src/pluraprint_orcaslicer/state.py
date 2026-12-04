@@ -122,7 +122,7 @@ def blockers(state: State) -> list[Blocker]:
         )
     found.extend(Blocker(refusal.code, refusal.message) for refusal in refusals(state.selection))
     if state.session.get("person") is None:
-        found.append(Blocker("not_identified", "Identify yourself with your card, PIN or QR code."))
+        found.append(Blocker("not_identified", "Identify yourself to Pluraprint to send."))
     if state.send.busy:
         found.append(Blocker("sending", "Sending…"))
     return found
