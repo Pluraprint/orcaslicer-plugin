@@ -31,8 +31,8 @@ Every request and response is typed by `schemas/protocol-1.json`, exported from 
 | `selection.py`, `check.py` | Read what is selected in Orca and decide what Pluraprint would refuse |
 | `declaration.py` | Build the declaration that travels with a project |
 | `launch.py`, `channel.py`, `api.py`, `http.py`, `tls.py` | The launch file, the local channel, the server API and a standard-library HTTP client |
-| `tab.py` | `StationTab`: signs the Pluraprint tab in to the station pages and steers them |
-| `ui/` | The panel page (a renderer for the view model), the tab's launcher page and Pluraprint's brand marks (`ui/brand/`), inlined into both |
+| `tab.py` | `StationView`: signs the Pluraprint tab or the job window in to the station pages and steers them |
+| `ui/` | The panel page (a renderer for the view model), the launcher page of the tab and the job window, and Pluraprint's brand marks (`ui/brand/`), inlined into both |
 
 Everything except `plugin.py` and `orca_host.py` runs without Orca, which is how the test suite
 covers the behavior.
@@ -44,7 +44,9 @@ Orca is strict about threads, and the plugin follows three rules:
 1. **Orca's UI thread** runs panel messages. Reading the selected presets, exporting the project
    and reading Orca's version happen only there.
 2. **The plugin's worker** (one thread, `worker.py`) does all network and file work, one task at
-   a time, so state changes never race.
+   a time, so state changes never race. It also opens the job window: Orca's `create_window`
+   creates the window on the UI thread itself, and files it under the plugin running on the
+   calling thread, which a plugin thread is and a UI-thread callback is not.
 3. **Orca's slicing thread** runs the slicing check, which reads only the cached manifest and the
    slice's own configuration.
 4. **Orca's job thread** runs a Print or Send through the printer agent and waits in
@@ -93,21 +95,36 @@ under `_local/pluraprint/`:
 asks Orca to reload the bundle. The manifest (what each preset is, its limits and availability) is
 saved in the plugin's storage folder so the slicing check and panel work while offline.
 
-## The Pluraprint tab
+## The Pluraprint tab and the job window
 
-Orca's tabs load a plugin's HTML, and links in them load in the same tab. The tab starts on the
-plugin's launcher page, which asks for a one-time sign-in link; the plugin gets one from Desktop
-(`POST /v1/station-page`) and the launcher replaces itself with it. The server signs the tab's
-browser in as the station and redirects to the station pages, which then run as in any kiosk.
+Two places show Pluraprint's station pages: the **Pluraprint** tab after Orca's own, and a job
+window that opens when a send has made a job. Each is a `StationView` with its own launcher
+nonce, target and handle.
 
-Orca injects its message bridge into every page the tab shows and doesn't say which page sent a
-message. So each launcher load carries a fresh random nonce, only a message with the current
-nonce gets a link, the link is posted with that nonce, and a launcher that has left can't ask
-again. A link is only followed when it is on the instance's own origin.
+Orca's tabs and plugin windows load a plugin's HTML, and links in them load in the same tab or
+window. Both start on the plugin's launcher page, which asks for a one-time sign-in link; the
+plugin gets one from Desktop (`POST /v1/station-page`) and the launcher replaces itself with it.
+The server signs that browser in as the station and redirects to the station pages, which then
+run as in any kiosk.
 
-Afterwards the plugin steers the station pages with two broadcasts they handle through
-`window.orca.onMessage`: open a job (after **Send to Pluraprint**) and reset (Desktop's idle
-reset). Orca has no API to bring a tab to the front, so the panel's result card points to it.
+Orca injects its message bridge into every page a tab or window shows (a window's bridge is a
+user script, `WebDialog::add_user_scripts`) and doesn't say which page sent a message. So each
+launcher carries a fresh random nonce, only a message with the current nonce gets a link, the
+link is posted with that nonce, and a launcher that has left can't ask again. A link is only
+followed when it is on the instance's own origin. A window's page is fixed when it opens, so if
+Orca reloads it the spent launcher stays put instead of asking again.
+
+Orca 2.5.3 has no API to bring a tab to the front, so a send would otherwise finish out of
+sight. When a send reaches `ready` with a job, the worker opens a modeless window
+(`orca.host.ui.create_window`, 900 × 700, titled "Pluraprint · Job #1042") on the job's station
+page. The launcher asks to sign in only once it has loaded, since Orca can drop a post made
+before then. There is one job window: the next job closes it and opens a new one, in front and
+with its own title, and the panel's result card points to it while it is open. If Orca can't
+open a window, a notification names the job instead.
+
+The tab also opens the job, and the plugin steers its station pages with two broadcasts they
+handle through `window.orca.onMessage`: open a job and reset. Desktop's idle reset sends the
+tab home and closes the job window.
 
 ## Sending
 

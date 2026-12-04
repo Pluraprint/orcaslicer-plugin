@@ -9,7 +9,7 @@ from pluraprint_orcaslicer.channel import STATION_PAGE_PATH, ChannelClient
 from pluraprint_orcaslicer.contracts import StationHome, StationJob, StationPage
 from pluraprint_orcaslicer.http import HttpError, NetworkError
 from pluraprint_orcaslicer.launch import Launch
-from pluraprint_orcaslicer.tab import Connection, StationTab
+from pluraprint_orcaslicer.tab import Connection, StationView
 from tests.conftest import FakeHttp, json_response
 
 ORIGIN = "https://print.example.edu"
@@ -53,7 +53,7 @@ class Setup:
         self.nonces = iter([NONCE, "launcher-nonce-0000000000000002"])
         self.channel = FakeChannel(launch)
         self.handle = FakeTab()
-        self.tab = StationTab(self.tasks.append, make_nonce=lambda: next(self.nonces))
+        self.tab = StationView(self.tasks.append, make_nonce=lambda: next(self.nonces))
         self.tab.attach(self.handle)
 
     def connect(self) -> None:

@@ -6,7 +6,8 @@ Threads, and what may run on each:
   allows these there. Lifecycle events may arrive on any thread, so they ask the page to
   send a ``refresh`` message back, which arrives on the UI thread.
 - **Channel thread**: long-polls Desktop for the session (tokens, person, sync hint).
-- **Worker thread**: bundle sync, matching, uploads and reports, one at a time.
+- **Worker thread**: bundle sync, matching, uploads and reports, one at a time. It also opens
+  the job window, which Orca files under the plugin running on the calling thread.
 - **Slicing thread**: the slicing check, which only reads the current manifest.
 - **Orca's job thread**: Orca's Print or Send through the Pluraprint printer agent waits there
   (``agent.PluraprintAgent.hand_over``) while the app exports on the UI thread and uploads on
@@ -42,13 +43,13 @@ from pluraprint_orcaslicer.contracts import (
     MatchingRequest,
     ProjectStatus,
 )
-from pluraprint_orcaslicer.host import Host, Panel
+from pluraprint_orcaslicer.host import Host, Panel, Window
 from pluraprint_orcaslicer.http import HttpClient, HttpError, NetworkError
 from pluraprint_orcaslicer.launch import Launch, LaunchError, launch_path, read_launch
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import SELECTION_KEYS, Selection
 from pluraprint_orcaslicer.state import Blocker, SendState, State, SyncState, blockers, view
-from pluraprint_orcaslicer.tab import Connection, StationTab, TabHandle
+from pluraprint_orcaslicer.tab import Connection, StationHandle, StationView
 from pluraprint_orcaslicer.tls import create_ssl_context
 from pluraprint_orcaslicer.ui import panel_html
 from pluraprint_orcaslicer.worker import Worker
@@ -106,7 +107,9 @@ class App:
         self._matching_key: tuple[Any, ...] | None = None
         self._last_report: ChannelReport | None = None
         self._token_lock = threading.Lock()
-        self._tab = StationTab(self._worker.submit)
+        self._tab = StationView(self._worker.submit)
+        #: The sent job's window and its station pages; one at a time.
+        self._window: tuple[StationView, Window] | None = None
         #: Orca's Print or Send waiting for the UI thread to export the project.
         self._handoff: Handoff | None = None
 
@@ -133,11 +136,12 @@ class App:
     def stop(self) -> None:
         self._stopped.set()
         self._tab.detach()
+        self._close_job_window()
         self._worker.stop()
 
     # -- Tab (UI thread, except attach and detach) ----------------------------------------
 
-    def attach_tab(self, handle: TabHandle) -> None:
+    def attach_tab(self, handle: StationHandle) -> None:
         """The Pluraprint tab's capability loaded; it shows station pages once connected."""
         self._tab.attach(handle)
         self._update(station_tab=True)
@@ -450,8 +454,10 @@ class App:
                 result = status.get("result")
                 self._update(send=SendState("ready", message=status.get("message"), result=result))
                 if result is not None:
-                    self._host.notify("info", f"Sent to Pluraprint as job #{result['jobId']}.")
-                    self._tab.open({"kind": "job", "jobId": result["jobId"]})
+                    job_id = result["jobId"]
+                    self._tab.open({"kind": "job", "jobId": job_id})
+                    if not self._open_job_window(job_id):
+                        self._host.notify("info", f"Sent to Pluraprint as job #{job_id}.")
             case "failed":
                 message = status.get("message") or "Pluraprint couldn't slice this project."
                 self._update(send=SendState("failed", message=message))
@@ -483,6 +489,58 @@ class App:
                 self._worker.submit_later(5, lambda: self._poll(project_id, deadline))
             return
         self._follow(status, deadline)
+
+    # -- The job window (worker, except its on_close) -------------------------------------
+
+    def _open_job_window(self, job_id: int) -> bool:
+        """Show a sent job's station page in its own window, in place of an earlier job's.
+
+        Orca can't bring the Pluraprint tab to the front, but a new window opens in front. The
+        worker calls this; it is a plugin thread, so Orca files the window under the plugin
+        (see ``Host.open_window``). False when Orca couldn't open one.
+        """
+        view = StationView(self._worker.submit)
+        view.set_connection(self._tab_connection(self._state))
+        view.open({"kind": "job", "jobId": job_id})  # No launcher yet: only sets the target.
+        html = view.html()
+        self._close_job_window()
+        try:
+            window = self._host.open_window(
+                html,
+                f"Pluraprint · Job #{job_id}",
+                view.on_message,
+                lambda: self._on_job_window_closed(view),
+            )
+        except Exception:  # noqa: BLE001 - the notification and the tab remain.
+            _log.warning("window.open_failed", exc_info=True)
+            return False
+        view.attach(window)
+        with self._lock:
+            self._window = (view, window)
+        self._update(job_window=True)
+        return True
+
+    def _close_job_window(self) -> None:
+        with self._lock:
+            current, self._window = self._window, None
+        if current is None:
+            return
+        view, window = current
+        view.detach()
+        try:
+            window.close()
+        except Exception:  # noqa: BLE001 - a window Orca already closed needs nothing.
+            _log.debug("window.close_failed", exc_info=True)
+        self._update(job_window=False)
+
+    def _on_job_window_closed(self, view: StationView) -> None:
+        """Orca's UI thread: the window closed. A replaced window's close changes nothing."""
+        with self._lock:
+            if self._window is None or self._window[0] is not view:
+                return
+            self._window = None
+        view.detach()
+        self._update(job_window=False)
 
     # -- Desktop --------------------------------------------------------------------------
 
@@ -523,6 +581,7 @@ class App:
         if reset:
             changes.update(send=SendState(), matching=None)
             self._tab.reset()
+            self._close_job_window()
         self._update(**changes)
         if "matching" in changes:
             self._rematch()
@@ -710,7 +769,11 @@ class App:
         with self._lock:
             self._state = replace(self._state, **changes)
             state = self._state
-        self._tab.set_connection(self._tab_connection(state))
+            window = self._window
+        connection = self._tab_connection(state)
+        self._tab.set_connection(connection)
+        if window is not None:
+            window[0].set_connection(connection)
         self._render()
 
     def _tab_connection(self, state: State) -> Connection:

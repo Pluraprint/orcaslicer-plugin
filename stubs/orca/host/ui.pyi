@@ -7,6 +7,27 @@ class NotificationLevel(Enum):
     WarningNotificationLevel = 6
     ErrorNotificationLevel = 8
 
+WINDOW_MODELESS: int
+WINDOW_MODAL: int
+
+class UiWindow:
+    @property
+    def id(self) -> int: ...
+    def post(self, data: Any) -> None: ...
+    def close(self) -> None: ...
+    def is_open(self) -> bool: ...
+
+def create_window(
+    html: str,
+    title: str = ...,
+    width: int = ...,
+    height: int = ...,
+    on_message: Callable[[Any], None] | None = ...,
+    on_close: Callable[[], None] | None = ...,
+    style: int = ...,
+    on_submit: Callable[[Any], None] | None = ...,
+) -> UiWindow: ...
+
 class UiDockPanel:
     @property
     def id(self) -> int: ...

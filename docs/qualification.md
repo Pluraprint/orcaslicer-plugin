@@ -39,9 +39,30 @@ version.
       themes, then the station pages, signed in as the station.
 - [ ] Reloading the station pages keeps them signed in; the spent sign-in link can't be reused.
 - [ ] With Desktop stopped, the launcher waits and signs in once Desktop is back.
-- [ ] After **Send to Pluraprint**, the tab shows the job's page and the result card points to it.
+- [ ] After **Send to Pluraprint**, the tab shows the job's page.
 - [ ] Idle reset returns the station pages home and forgets the person.
 - [ ] Following a link from the station pages to another site and back never signs that site in.
+
+## Job window
+
+- [ ] After **Send to Pluraprint** reaches its job, a window titled "Pluraprint · Job #…" opens
+      in front of Orca, centered on it, shows the launcher briefly, then the job's station page
+      signed in as the station. The result card says to finish it in its window. No "Sent to
+      Pluraprint as job" notification appears.
+- [ ] The same happens after **Print** and **Send** through the printer agent.
+- [ ] Links in the window's station pages load in the window and stay on the instance's origin;
+      note what a link that opens a new window (`target="_blank"`) does.
+- [ ] The station pages in the window hear `pluraprint.station.open` and `pluraprint.station.reset`
+      through the bridge, and a test `window.orca.postMessage({type: "ready"})` without the
+      nonce from the station pages gets no link.
+- [ ] Reloading the window keeps the station pages signed in, or leaves the spent launcher
+      waiting; it never signs in again with the old link.
+- [ ] A second send closes the first window and opens one for the new job; there is never more
+      than one.
+- [ ] Closing the window points the result card to the tab; sending again opens a new window.
+- [ ] Idle reset closes the window.
+- [ ] Disabling the plugin closes the window (Orca filed it under the plugin).
+- [ ] The window follows Orca's light and dark themes and can be resized and maximized.
 
 ## Presets
 

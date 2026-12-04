@@ -8,7 +8,8 @@ Pluraprint printer, process and filaments are selected, and how many printers at
 take the job; dock it at a side or make it taller for the full panel. If you close it, the
 notification that follows brings it back with **Show it**. **Send to Pluraprint** stays disabled, with the reason, until the job is one
 Pluraprint would accept. A **Pluraprint** tab after Orca's own shows your station's Pluraprint
-pages: requests, jobs, and the job you just sent, ready for its owner, colors and approval.
+pages, and the job you just sent opens in its own window, ready for its owner, colors and
+approval.
 
 > [!NOTE]
 > The plugin is in early development and speaks a draft protocol. It needs a Pluraprint server
@@ -26,13 +27,14 @@ pages: requests, jobs, and the job you just sent, ready for its owner, colors an
   a declaration of the selected presets and any settings you changed. Pluraprint slices it again
   on the server, so the estimate you see is the one the print will use.
 - **Follows the job.** The panel shows uploading and slicing progress, then the job number, print
-  time, material and cost, and the tab opens the job's page.
+  time, material and cost, and a window opens on the job's page. The next job replaces it, and
+  Desktop's idle reset closes it.
 - **Makes Orca's Print button send to Pluraprint (experimental).** As an OrcaSlicer printer
   agent, the plugin offers one virtual Pluraprint printer, and Orca's **Print** and **Send** hand
   the project to **Send to Pluraprint**. It needs Orca's printer agents turned on, which Desktop
   does; see [Desktop integration](docs/desktop-integration.md#orcas-print-and-send).
-- **Brings the station pages into Orca.** Desktop signs the tab in with a one-time link, so the
-  tab never holds a password or a lasting key.
+- **Brings the station pages into Orca.** Desktop signs the tab and the job window in with
+  one-time links, so neither holds a password or a lasting key.
 
 ## Requirements
 

@@ -53,11 +53,12 @@ hint that changes whenever preset-relevant data on the server changes, a reset c
 reset, and the job a project was opened from. The plugin renews the token through the session
 before it expires.
 
-## The Pluraprint tab
+## The Pluraprint tab and the job window
 
 For `POST /v1/station-page`, Desktop asks the server for a one-time sign-in link for this station
-and the requested target. The link must be on the instance origin from the launch file; the
-plugin refuses any other. Opening it signs the tab's browser in as the station and redirects to
+and the requested target: the station's home or a job, for the tab or the job window. The link
+must be on the instance origin from the launch file; the plugin refuses any other. Opening it
+signs that browser in as the station and redirects to
 the target, so a reload never replays it. It carries no person: the station pages identify people
 as they do in any kiosk.
 

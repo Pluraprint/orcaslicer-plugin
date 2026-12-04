@@ -60,6 +60,8 @@ class State:
     send: SendState = field(default_factory=SendState)
     #: Whether the Pluraprint tab is loaded, where a sent job is finished.
     station_tab: bool = False
+    #: Whether the sent job's window is open, which is where it is finished then.
+    job_window: bool = False
 
     @property
     def connected(self) -> bool:
@@ -308,13 +310,22 @@ def _send(state: State, found: list[Blocker]) -> dict[str, Any]:
         "phase": send.phase,
         "progress": send.progress,
         "message": send.message,
-        "result": _result(result, station_tab=state.station_tab)
+        "result": _result(result, where=_where(state))
         if send.phase == "ready" and result is not None
         else None,
     }
 
 
-def _result(result: ProjectResult, *, station_tab: bool) -> dict[str, Any]:
+def _where(state: State) -> str | None:
+    """Where the person finishes a sent job: its window, else the Pluraprint tab."""
+    if state.job_window:
+        return "its window"
+    if state.station_tab:
+        return "the Pluraprint tab"
+    return None
+
+
+def _result(result: ProjectResult, *, where: str | None) -> dict[str, Any]:
     facts: list[dict[str, str]] = [{"label": "Job", "value": f"#{result['jobId']}"}]
     duration = result.get("durationSeconds")
     if duration is not None:
@@ -328,10 +339,10 @@ def _result(result: ProjectResult, *, station_tab: bool) -> dict[str, Any]:
     models = result.get("models") or []
     if len(models) > 1:
         facts.append({"label": "Prints on", "value": ", ".join(models)})
-    hint = "Finish it in the Pluraprint tab: owner, colors and approval." if station_tab else None
+    hint = f"Finish it in {where}: owner, colors and approval." if where else None
     line = f"Sent · Job #{result['jobId']}"
-    if station_tab:
-        line += " · Finish in the Pluraprint tab"
+    if where:
+        line += f" · Finish in {where}"
     return {"title": "Sent to Pluraprint", "facts": facts, "hint": hint, "line": line}
 
 

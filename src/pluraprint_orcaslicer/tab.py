@@ -1,14 +1,15 @@
-"""The Pluraprint tab: the instance's station pages inside OrcaSlicer.
+"""Pluraprint's station pages inside OrcaSlicer: the Pluraprint tab and the job window.
 
-Orca gives a plugin tab an HTML string and a message bridge. The plugin's page is a launcher:
-it asks Desktop for a one-time sign-in link and replaces itself with Pluraprint's station
-pages. From then on the tab shows the server's own pages, which the plugin steers only with
-``TabMessage`` broadcasts those pages handle.
+Orca gives a plugin tab or window an HTML string and a message bridge. The plugin's page is a
+launcher: it asks Desktop for a one-time sign-in link and replaces itself with Pluraprint's
+station pages. From then on the page is the server's own, which the plugin steers only with
+``TabMessage`` broadcasts those pages handle. ``StationView`` is that logic for one tab or
+window; each has its own view, so its own nonce, target and handle.
 
-Orca injects the same bridge into every page the tab shows, including one a link leads to, and
-does not say which page sent a message. So the launcher proves itself with a nonce generated for
-each load, and only a request carrying the current nonce mints a sign-in link. The link is
-posted with that nonce, used once, and expires within a minute.
+Orca injects the same bridge into every page a tab or window shows, including one a link leads
+to, and does not say which page sent a message. So the launcher proves itself with a nonce
+generated for each load, and only a request carrying the current nonce mints a sign-in link.
+The link is posted with that nonce, used once, and expires within a minute.
 """
 
 from __future__ import annotations
@@ -34,15 +35,15 @@ TabStatus = Literal["waiting", "unavailable", "opening", "failed"]
 HOME: StationHome = {"kind": "home"}
 
 
-class TabHandle(Protocol):
+class StationHandle(Protocol):
     def post(self, message: dict[str, Any]) -> None:
-        """Send a message to whatever page the tab shows. Safe from any thread."""
+        """Send a message to whatever page the tab or window shows. Safe from any thread."""
         ...
 
 
 @dataclass(frozen=True, slots=True)
 class Connection:
-    """How to sign the tab in, or why it can't be."""
+    """How to sign a launcher in, or why it can't be."""
 
     channel: ChannelClient | None
     origin: str | None
@@ -54,7 +55,9 @@ class Connection:
         return self.channel is not None and self.origin is not None
 
 
-class StationTab:
+class StationView:
+    """The station pages in one tab or window, from its launcher to steering them."""
+
     def __init__(
         self,
         submit: Callable[[Callable[[], None]], None],
@@ -64,7 +67,7 @@ class StationTab:
         self._submit = submit
         self._make_nonce = make_nonce
         self._lock = threading.Lock()
-        self._handle: TabHandle | None = None
+        self._handle: StationHandle | None = None
         self._connection = Connection(None, None)
         #: The current launcher's nonce; None once it has been sent away.
         self._nonce: str | None = None
@@ -78,7 +81,7 @@ class StationTab:
     def attached(self) -> bool:
         return self._handle is not None
 
-    def attach(self, handle: TabHandle) -> None:
+    def attach(self, handle: StationHandle) -> None:
         with self._lock:
             self._handle = handle
 
@@ -91,7 +94,8 @@ class StationTab:
     # -- Orca's UI thread ---------------------------------------------------------------
 
     def html(self) -> str:
-        """A new launcher page. Orca asks for it whenever the tab loads the plugin's page."""
+        """A new launcher page, with a new nonce. Orca asks for the tab's whenever the tab loads
+        the plugin's page; a window gets one when it opens."""
         nonce = self._make_nonce()
         with self._lock:
             self._nonce = nonce
@@ -110,7 +114,7 @@ class StationTab:
                 or current is None
                 or not hmac.compare_digest(nonce, current)
             ):
-                _log.debug("tab.message_ignored")
+                _log.debug("station.message_ignored")
                 return
             if data.get("type") not in ("ready", "retry"):
                 return
@@ -173,7 +177,7 @@ class StationTab:
         except (KeyError, TypeError):
             failure = "Pluraprint Desktop sent an answer this plugin can't read."
         if url is not None and not _same_origin(url, origin):
-            _log.warning("tab.foreign_link")
+            _log.warning("station.foreign_link")
             url, failure = None, "Pluraprint Desktop sent a link to another server."
 
         with self._lock:
@@ -215,8 +219,8 @@ class StationTab:
             return
         try:
             handle.post(message)
-        except Exception:  # noqa: BLE001 - a closing tab must not break the caller.
-            _log.debug("tab.post_failed", exc_info=True)
+        except Exception:  # noqa: BLE001 - a closing tab or window must not break the caller.
+            _log.debug("station.post_failed", exc_info=True)
 
 
 def _same_origin(url: str, origin: str) -> bool:

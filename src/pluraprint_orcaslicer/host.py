@@ -27,6 +27,18 @@ class Panel(Protocol):
     def is_open(self) -> bool: ...
 
 
+class Window(Protocol):
+    def post(self, message: dict[str, Any]) -> None:
+        """Send a message to whatever page the window shows. Safe from any thread."""
+        ...
+
+    def close(self) -> None:
+        """Close the window, which calls its ``on_close``. Safe from any thread."""
+        ...
+
+    def is_open(self) -> bool: ...
+
+
 class Host(Protocol):
     def storage_dir(self) -> Path:
         """The plugin's own folder, ``<datadir>/orca_plugins/plugin_data/pluraprint``."""
@@ -59,6 +71,17 @@ class Host(Protocol):
         identity: one of the plugin's own threads or an Orca callback into the plugin.
 
         Orca calls ``on_close`` on its UI thread when the person closes the panel.
+        """
+        ...
+
+    def open_window(
+        self, html: str, title: str, on_message: MessageHandler, on_close: Callable[[], None]
+    ) -> Window:
+        """Open a modeless window over Orca. Any thread with the plugin's identity, like
+        ``open_panel``; Orca creates the window on its UI thread afterwards, and a ``post()``
+        made before the page has loaded can be dropped.
+
+        Orca calls ``on_message`` and ``on_close`` on its UI thread.
         """
         ...
 

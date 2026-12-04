@@ -575,7 +575,9 @@ def test_send_exports_uploads_and_follows_to_ready(
 
     assert server.polled == [PROJECT_ID]
     assert connected.app.state.send.phase == "ready"
-    assert connected.host.notifications == [("info", "Sent to Pluraprint as job #1042.")]
+    (window,) = connected.host.windows
+    assert window.title == "Pluraprint · Job #1042"
+    assert connected.host.notifications == []
     result = connected.panel.last_state["send"]["result"]
     assert result["facts"][0] == {"label": "Job", "value": "#1042"}
 
@@ -1158,6 +1160,7 @@ def test_a_sent_job_opens_in_the_tab(connected: Harness, ready_status: ProjectSt
     assert {"type": "pluraprint.station.open", "target": {"kind": "job", "jobId": 1042}} in (
         tab.messages
     )
+    connected.host.open_windows[0].close()
     hint = connected.panel.last_state["send"]["result"]["hint"]
     assert hint == "Finish it in the Pluraprint tab: owner, colors and approval."
 
@@ -1189,3 +1192,154 @@ def test_an_unconnected_orca_tab_explains(host: FakeHost, harness: Harness) -> N
     harness.app.start()
 
     assert tab.messages[-1]["status"] == "unavailable"
+
+
+# -- The job window ------------------------------------------------------------------------
+
+SIGN_IN = "https://print.example.edu/station/sign-in?ticket=once"
+
+
+def sent(harness: Harness, status: ProjectStatus) -> None:
+    harness.server.uploads.append(status)
+    harness.message("send")
+    harness.worker.settle()
+
+
+def with_job(status: ProjectStatus, job_id: int) -> ProjectStatus:
+    result = status["result"]
+    assert result is not None
+    return cast("ProjectStatus", {**status, "result": {**result, "jobId": job_id}})
+
+
+def test_a_sent_job_opens_its_window_signed_in_to_the_job(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    sent(connected, ready_status)
+
+    (window,) = connected.host.open_windows
+    assert window.title == "Pluraprint · Job #1042"
+    # Orca can drop a post made before the page loads, so nothing happens until it asks.
+    assert connected.channel.station_targets == []
+
+    window.on_message({"type": "ready", "nonce": window.nonce})
+    connected.worker.run()
+
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042}]
+    assert window.messages[-1] == {"type": "navigate", "nonce": window.nonce, "url": SIGN_IN}
+    result = connected.panel.last_state["send"]["result"]
+    assert result["hint"] == "Finish it in its window: owner, colors and approval."
+    assert result["line"] == "Sent · Job #1042 · Finish in its window"
+
+
+def test_the_window_keeps_the_launcher_safeguards(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+    tab = TabRecorder()
+    connected.app.attach_tab(tab)
+    tab_nonce = nonce_of(connected.app.tab_html())
+
+    # The tab's nonce, or none, gets the window nothing.
+    window.on_message({"type": "ready", "nonce": tab_nonce})
+    window.on_message({"type": "ready"})
+    connected.worker.run()
+    assert connected.channel.station_targets == []
+
+    window.on_message({"type": "ready", "nonce": window.nonce})
+    connected.worker.run()
+    # Once spent, whatever page the window shows can't ask again.
+    window.on_message({"type": "ready", "nonce": window.nonce})
+    connected.worker.run()
+
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042}]
+    assert window.nonce != tab_nonce
+    assert [m["type"] for m in tab.messages if m["type"] == "navigate"] == []
+
+
+def test_a_foreign_link_is_not_followed_in_the_window(
+    connected: Harness, ready_status: ProjectStatus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+
+    def foreign(_target: StationHome | StationJob) -> StationPage:
+        return {"url": "https://elsewhere.example.com/", "expiresAt": "2026-12-03T09:01:00Z"}
+
+    monkeypatch.setattr(connected.channel, "station_page", foreign)
+
+    window.on_message({"type": "ready", "nonce": window.nonce})
+    connected.worker.run()
+
+    assert all(m["type"] != "navigate" for m in window.messages)
+    assert window.messages[-1]["status"] == "failed"
+
+
+def test_a_second_send_replaces_the_window(connected: Harness, ready_status: ProjectStatus) -> None:
+    sent(connected, ready_status)
+    first = connected.host.windows[0]
+    connected.message("dismiss")
+    sent(connected, with_job(ready_status, 1043))
+
+    second = connected.host.windows[-1]
+    assert connected.host.open_windows == [second]
+    assert second.title == "Pluraprint · Job #1043"
+    assert second.nonce != first.nonce
+
+    # The replaced window's launcher is gone with it.
+    first.on_message({"type": "ready", "nonce": first.nonce})
+    second.on_message({"type": "ready", "nonce": second.nonce})
+    connected.worker.run()
+
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1043}]
+    assert connected.app.state.job_window
+
+
+def test_closing_the_window_forgets_it(connected: Harness, ready_status: ProjectStatus) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+
+    window.close()  # The person closed it.
+    connected.app.apply_session(changed(connected.channel.current, resets=1))
+
+    assert not connected.app.state.job_window
+    assert window.messages == []
+
+
+def test_a_desktop_reset_closes_the_window_and_sends_the_tab_home(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    tab = TabRecorder()
+    connected.app.attach_tab(tab)
+    sent(connected, ready_status)
+    connected.server.matchings.append({"printers": 3, "message": None})
+
+    connected.app.apply_session(changed(connected.channel.current, resets=1))
+
+    assert connected.host.open_windows == []
+    assert not connected.app.state.job_window
+    assert {"type": "pluraprint.station.reset"} in tab.messages
+
+
+def test_without_a_window_the_notification_and_tab_remain(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    connected.host.window_error = RuntimeError("OrcaSlicer is closing")
+    tab = TabRecorder()
+    connected.app.attach_tab(tab)
+
+    sent(connected, ready_status)
+
+    assert connected.host.notifications == [("info", "Sent to Pluraprint as job #1042.")]
+    assert {"type": "pluraprint.station.open", "target": {"kind": "job", "jobId": 1042}} in (
+        tab.messages
+    )
+    assert not connected.app.state.job_window
+
+
+def test_stop_closes_the_window(connected: Harness, ready_status: ProjectStatus) -> None:
+    sent(connected, ready_status)
+
+    connected.app.stop()
+
+    assert connected.host.open_windows == []
