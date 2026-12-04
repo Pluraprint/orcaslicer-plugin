@@ -87,12 +87,24 @@ version.
 - [ ] **Send to Pluraprint** stays disabled with the right reason for: nobody identified, empty
       plate, a non-Pluraprint preset, no printer that fits.
 - [ ] Sending a two-plate project with unsaved edits uploads with progress, then shows the job,
-      print time, material and cost; the job holds both plates and the edits.
+      print time, material and cost (when the server gives one); the job holds both plates and
+      the edits.
 - [ ] Edited settings arrive as tweaks in the declaration.
 - [ ] Disconnecting the network mid-upload shows a sentence and leaves no file in
       `storage/outbox/`.
-- [ ] With printer agents off, Orca's own Print and Send upload to the print host, are refused
-      with the server's sentence, show the warning notification and reopen a closed panel.
+- [ ] With printer agents off, Orca's own Print and Send upload to the print host every
+      Pluraprint machine preset names (`<origin>/api/slicing/v1/orca/print-host`); Orca's
+      connection test for it passes, and the upload gets the server's clear refusal pointing to
+      **Send to Pluraprint**, shown by Orca as is. Orca also shows the warning notification and
+      reopens a closed panel. No job is made.
+- [ ] Changing a printer setting disables **Send to Pluraprint** with "Pluraprint uses its own
+      printer settings. Revert your printer changes to send."; reverting enables it again.
+- [ ] Changing `post_process`, `filename_format` or a G-code template in the process preset
+      disables **Send to Pluraprint** with a sentence naming the setting; other process changes
+      (layer height, supports) are sent as tweaks.
+- [ ] With the server's upload admission saturated, the panel shows "Pluraprint is busy,
+      retrying…" and the send completes once the server takes it, as one job.
+- [ ] A job's result without a cost shows no cost.
 
 ## Printer agent (experimental)
 
@@ -101,7 +113,8 @@ With `"use_printer_agents": true` in `OrcaSlicer.conf`:
 - [ ] Orca lists the **Pluraprint** printer agent, with the plugin's version, and the plugin
       loads without an error about a conflicting agent id.
 - [ ] Selecting a Pluraprint machine preset switches to the agent, and the print dialog and the
-      Device tab show one printer, online and idle, keyed by the preset's print host. It stays
+      Device tab show one printer, online and idle, keyed by the preset's print host (the
+      server's host name). It stays
       online for several minutes without any real printer on the network.
 - [ ] With a preset without a print host, the printer appears as **Pluraprint** (`pluraprint`)
       and can be selected without entering an access code.

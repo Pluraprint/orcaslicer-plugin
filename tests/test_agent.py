@@ -83,6 +83,12 @@ def recorder() -> Recorder:
     ("host", "port", "expected"),
     [
         ("https://print.example.edu/api/orca/upload", "", "print.example.edu"),
+        ("https://print.example.edu/api/slicing/v1/orca/print-host", "", "print.example.edu"),
+        (
+            "https://print.example.edu:8443/api/slicing/v1/orca/print-host",
+            "",
+            "print.example.edu:8443",
+        ),
         ("http://10.0.0.5:7125", "", "10.0.0.5:7125"),
         ("https://print.example.edu:8443/upload", "443", "print.example.edu:443"),
         ("print.example.edu", "", "print.example.edu"),
@@ -120,7 +126,8 @@ def test_discovery_announces_the_virtual_printer_without_a_print_host(
 
 
 def test_discovery_leaves_a_print_host_printer_to_orca(recorder: Recorder) -> None:
-    address = PrinterAddress("https://print.example.edu/api/orca/upload", "", "X1C")
+    # What every Pluraprint machine preset names: the server's OctoPrint-shaped print host.
+    address = PrinterAddress("https://print.example.edu/api/slicing/v1/orca/print-host", "", "X1C")
     target = make_agent(recorder, address=address)
 
     target.start_discovery(start=True)
@@ -129,6 +136,10 @@ def test_discovery_leaves_a_print_host_printer_to_orca(recorder: Recorder) -> No
     assert recorder.discovered == []
     assert target.owns("print.example.edu")
     assert not target.owns("10.0.0.5")
+
+    # Orca then connects the printer it keyed by that host, and the agent serves it.
+    assert target.connect("print.example.edu") == SUCCESS
+    assert recorder.connected == ["print.example.edu"]
 
 
 def test_discovery_survives_an_unreadable_preset(recorder: Recorder) -> None:

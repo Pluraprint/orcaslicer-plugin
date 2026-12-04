@@ -129,15 +129,38 @@ tab home and closes the job window.
 ## Sending
 
 **Send to Pluraprint** exports a copy of the project on the UI thread into `storage/outbox/`, then
-the worker uploads it as multipart with the declaration, streaming from disk with progress. The
-app polls the project until the server has sliced it or refused it, for at most 15 minutes, and
-removes the exported file either way.
+the worker uploads it as `multipart/form-data`, streaming from disk with progress: the
+`declaration` JSON field first, since the server verifies the person before it reads the project,
+then one `project` file. Each send carries a fresh `Idempotency-Key` header (from `secrets`), and
+every retry of that send reuses it, so the server never makes a second job from one send. When the
+server answers `busy` (429), the panel says "Pluraprint is busy, retrying…" and the worker uploads
+again after the `Retry-After` it gives, bounded to 30 seconds, up to four attempts in all. The app
+polls the project until the server has sliced it or refused it, for at most 15 minutes, and
+removes the exported file either way. A result without a cost shows no cost.
+
+The server refuses some changes outright, so **Send to Pluraprint** stays disabled while the
+selection has one (`declaration.refusals`, shown by `state.blockers`):
+
+- any change to the printer (machine) preset, since Pluraprint uses its own printer settings;
+- a change to a process setting in `REFUSED_PROCESS_SETTINGS`: `post_process`,
+  `filename_format`, every `*_gcode` template and Orca's read-only options, mirroring the
+  server's own list;
+- a subset of more than one plate. Orca 2.5 gives plugins no plate list, so the plugin sends
+  every plate today.
+
+The slicing check doesn't repeat these: it sees resolved settings, not what the person changed.
+Errors the server answers are shown by their stable code (`api.describe`); `project_refused`
+shows the server's own sentence.
 
 ## The printer agent (experimental)
 
 Orca's **Print** and **Send** stay on screen. With Orca's `use_printer_agents` preference on, which
 Desktop sets, they go through the printer agent of the selected machine preset, and every
 Pluraprint machine preset names Pluraprint's (`printer_agent: pluraprint`, owned by the plugin).
+The server's machine presets also carry `host_type: "octoprint"` and `print_host:
+<origin>/api/slicing/v1/orca/print-host`, which `bundle.render` keeps. With printer agents off,
+Orca's own Print and Send upload there instead of to a printer, and the server's print-host
+endpoint refuses the upload with a sentence Orca shows as is, pointing to **Send to Pluraprint**.
 The agent (`agent.py`, bound in `plugin.py`) turns them into **Send to Pluraprint**:
 
 - **One virtual printer.** Orca keys a non-Bambu agent's printer by the machine preset's print

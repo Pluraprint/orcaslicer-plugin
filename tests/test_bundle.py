@@ -105,6 +105,15 @@ def test_render_strips_keys_the_plugin_owns(bundle_doc: Bundle) -> None:
     assert process["layer_height"] == "0.2"
 
 
+def test_render_keeps_the_print_host(bundle_doc: Bundle) -> None:
+    """Orca's own Print without printer agents reaches the server's print host and is refused."""
+    machine = render(bundle_doc).files["machine/Bambu Lab X1C 0.4.json"]
+
+    assert machine["host_type"] == "octoprint"
+    assert machine["print_host"] == "https://print.example.edu/api/slicing/v1/orca/print-host"
+    assert machine["printer_agent"] == "pluraprint"
+
+
 def test_render_ties_processes_and_filaments_to_full_machine_names(bundle_doc: Bundle) -> None:
     files = render(bundle_doc).files
 
