@@ -38,6 +38,9 @@ class Selection:
     filament_edits: PresetEdits | None = None
     has_objects: bool = False
     project_dirty: bool = False
+    #: 1-based plates to send, or None for every plate with objects. Orca 2.5 gives plugins no
+    #: plate list, so this stays None there.
+    plates: tuple[int, ...] | None = None
 
     def read(self, key: str) -> str | None:
         return self.config.get(key)

@@ -8,7 +8,7 @@ from pluraprint_orcaslicer.__about__ import __version__
 from pluraprint_orcaslicer.contracts import ChannelSession, ProjectResult, ProjectStatus
 from pluraprint_orcaslicer.launch import Launch
 from pluraprint_orcaslicer.manifest import Manifest
-from pluraprint_orcaslicer.selection import Selection
+from pluraprint_orcaslicer.selection import PresetEdits, Selection
 from pluraprint_orcaslicer.state import (
     SendPhase,
     SendState,
@@ -166,6 +166,35 @@ def test_blockers_are_ordered(ready: State, session_doc: ChannelSession) -> None
     assert view(state)["person"] == {"identified": False, "name": None}
 
 
+def test_changes_the_server_refuses_block_the_send(ready: State) -> None:
+    state = replace(
+        ready,
+        selection=replace(
+            selection(),
+            machine_edits=PresetEdits("m", (("nozzle_diameter", "0.6"),)),
+            process_edits=PresetEdits("p", (("machine_end_gcode", "M84"),)),
+            plates=(1, 2),
+        ),
+    )
+
+    assert codes(state) == ["printer_changed", "process_setting_refused", "plates_refused"]
+    shown = view(state)
+    assert shown["send"]["enabled"] is False
+    assert shown["summary"] == {
+        "tone": "warning",
+        "text": "Pluraprint uses its own printer settings. Revert your printer changes to send.",
+    }
+
+
+def test_allowed_process_changes_do_not_block(ready: State) -> None:
+    state = replace(
+        ready,
+        selection=replace(selection(), process_edits=PresetEdits("p", (("layer_height", "0.16"),))),
+    )
+
+    assert codes(state) == []
+
+
 def test_no_printer_is_left_out_while_presets_are_wrong(ready: State) -> None:
     state = replace(
         ready,
@@ -298,6 +327,17 @@ def test_result_card_leaves_out_unknown_facts(ready: State) -> None:
     state = replace(ready, send=SendState("ready", result=result))
 
     assert view(state)["send"]["result"]["facts"] == [{"label": "Job", "value": "#7"}]
+
+
+def test_result_card_without_a_cost(ready: State, ready_status: ProjectStatus) -> None:
+    """The server doesn't price jobs from OrcaSlicer yet, so ``cost`` is null."""
+    result = ready_status["result"]
+    assert result is not None
+    state = replace(ready, send=SendState("ready", result={**result, "cost": None}))
+
+    labels = [fact["label"] for fact in view(state)["send"]["result"]["facts"]]
+    assert "Cost" not in labels
+    assert labels[:3] == ["Job", "Print time", "Material"]
 
 
 @pytest.mark.parametrize(
