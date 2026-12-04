@@ -141,7 +141,7 @@ With `"use_printer_agents": true` in `OrcaSlicer.conf`:
 
 ## Desktop
 
-- [ ] Identifying with card, PIN and QR shows the person; **Not you?** clears them in Desktop too.
+- [ ] Identifying in any way the station offers shows the person; **Not you?** clears them in Desktop too.
 - [ ] Idle reset clears the person and the result card.
 - [ ] Quitting Desktop shows the warning notice; restarting it recovers without restarting Orca.
 - [ ] A token expiring during a send renews without failing the send.

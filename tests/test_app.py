@@ -1097,7 +1097,7 @@ def test_orca_print_is_refused_with_the_reason(connected: Harness) -> None:
     connected.app.hand_off(handoff, lambda task: task())
     connected.worker.run()
 
-    reason = "Identify yourself with your card, PIN or QR code."
+    reason = "Identify yourself to Pluraprint to send."
     assert handoff.state.phase == "failed"
     assert handoff.state.message == reason
     assert connected.host.exported == []
