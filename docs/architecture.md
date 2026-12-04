@@ -31,7 +31,7 @@ Every request and response is typed by `schemas/protocol-1.json`, exported from 
 | `declaration.py` | Build the declaration that travels with a project |
 | `launch.py`, `channel.py`, `api.py`, `http.py`, `tls.py` | The launch file, the local channel, the server API and a standard-library HTTP client |
 | `tab.py` | `StationTab`: signs the Pluraprint tab in to the station pages and steers them |
-| `ui/` | The panel page (a renderer for the view model) and the tab's launcher page |
+| `ui/` | The panel page (a renderer for the view model), the tab's launcher page and Pluraprint's brand marks (`ui/brand/`), inlined into both |
 
 Everything except `plugin.py` and `orca_host.py` runs without Orca, which is how the test suite
 covers the behavior.

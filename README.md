@@ -67,3 +67,10 @@ privately as described in [SECURITY.md](SECURITY.md).
 
 [AGPL-3.0-only](LICENSE). The plugin vendors [truststore](https://github.com/sethmlarson/truststore)
 under the MIT license; see `src/pluraprint_orcaslicer/_vendor/`.
+
+## Trademarks
+
+Pluraprint and the Pluraprint logo are trademarks of Lemony Click. The logo files in
+`src/pluraprint_orcaslicer/ui/brand/` are included so the plugin can identify itself; the
+AGPL-3.0 license covers the code and does not grant any right to use the Pluraprint name or logo
+for other purposes. If you distribute a modified version, remove them and use your own name.

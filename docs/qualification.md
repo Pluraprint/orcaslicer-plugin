@@ -23,7 +23,8 @@ version.
 
 - [ ] The **Pluraprint** tab appears after Orca's own tabs with the Pluraprint icon, in light
       and dark themes.
-- [ ] Opening it shows the launcher briefly, then the station pages, signed in as the station.
+- [ ] Opening it shows the launcher briefly, with the Pluraprint logo readable in light and dark
+      themes, then the station pages, signed in as the station.
 - [ ] Reloading the station pages keeps them signed in; the spent sign-in link can't be reused.
 - [ ] With Desktop stopped, the launcher waits and signs in once Desktop is back.
 - [ ] After **Send to Pluraprint**, the tab shows the job's page and the result card points to it.

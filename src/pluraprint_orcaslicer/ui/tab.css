@@ -12,10 +12,23 @@
   text-align: center;
 }
 
-.launcher-mark {
-  width: 40px;
-  height: 40px;
-  stroke-width: 1.3;
+/* The full logo, in the version made for the theme's background. */
+.launcher-logo svg {
+  display: block;
+  width: 190px;
+  height: auto;
+}
+
+.logo-on-dark {
+  display: none;
+}
+
+:root[data-orca-theme="dark"] .logo-on-light {
+  display: none;
+}
+
+:root[data-orca-theme="dark"] .logo-on-dark {
+  display: block;
 }
 
 .launcher-title {

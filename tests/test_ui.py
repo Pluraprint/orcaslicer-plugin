@@ -5,7 +5,7 @@ from importlib import resources
 
 import pytest
 
-from pluraprint_orcaslicer.ui import panel_html, tab_html, tab_icon
+from pluraprint_orcaslicer.ui import brand_svg, panel_html, tab_html, tab_icon
 
 
 def asset(name: str) -> str:
@@ -51,6 +51,32 @@ def test_tab_refuses_an_unsafe_nonce(nonce: str) -> None:
         tab_html(nonce)
 
 
-def test_tab_icon_is_a_file() -> None:
-    assert tab_icon().is_file()
-    assert tab_icon().suffix == ".svg"
+def test_tab_icon_is_the_pluraprint_app_icon() -> None:
+    icon = tab_icon()
+
+    assert icon.is_file()
+    assert icon.suffix == ".svg"
+    assert icon.parent.name == "brand"
+    # Orca recolors a few greys in dark mode; the coral icon uses none of them.
+    assert 'fill="#E05C42"' in icon.read_text(encoding="utf-8")
+
+
+def test_the_panel_shows_the_pluraprint_mark() -> None:
+    html = panel_html()
+
+    assert brand_svg("icon-tiny-rounded.svg") in html
+    assert "<!--! brand:" not in html
+
+
+def test_the_launcher_shows_the_logo_for_either_theme() -> None:
+    html = tab_html("a-launcher-nonce-0001")
+
+    assert brand_svg("logo-full-on-light.svg") in html
+    assert brand_svg("logo-full-on-dark.svg") in html
+    assert "<!--! brand:" not in html
+
+
+def test_brand_marks_are_decorative() -> None:
+    svg = brand_svg("icon-tiny-rounded.svg")
+
+    assert svg.startswith('<svg aria-hidden="true" focusable="false" ')

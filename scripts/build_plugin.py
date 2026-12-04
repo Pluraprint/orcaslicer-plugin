@@ -52,7 +52,9 @@ def verify(wheel: Path) -> None:
             f"{PACKAGE}/ui/tab.html",
             f"{PACKAGE}/ui/tab.js",
             f"{PACKAGE}/ui/tab.css",
-            f"{PACKAGE}/ui/tab-icon.svg",
+            f"{PACKAGE}/ui/brand/icon-tiny-rounded.svg",
+            f"{PACKAGE}/ui/brand/logo-full-on-light.svg",
+            f"{PACKAGE}/ui/brand/logo-full-on-dark.svg",
         ):
             if required not in names:
                 raise SystemExit(f"{required} is missing from the wheel")
