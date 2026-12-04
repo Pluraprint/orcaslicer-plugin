@@ -66,3 +66,17 @@ as they do in any kiosk.
 The plugin writes its presets to `user/<preset folder>/_local/pluraprint/`. Desktop should not
 write there. Processes reference the slicing check as `pluraprint;;Pluraprint slicing check`, so
 the plugin must be installed and enabled for those presets to slice.
+
+## Orca's Print and Send
+
+Pluraprint machine presets point Orca's print host at the instance's upload endpoint and name the
+Pluraprint printer agent (`printer_agent`, which the plugin writes; don't change it).
+
+Turn on Orca's printer agents before every start, so **Print** and **Send** become
+**Send to Pluraprint**: in `OrcaSlicer.conf` (JSON, in Orca's data directory), set
+`"use_printer_agents": true` in the `"app"` object, keeping every other key. Orca's default is
+off. The printer agent is experimental; see [Architecture](architecture.md#the-printer-agent-experimental).
+
+With printer agents off, **Print** and **Send** upload to the print host instead. That upload has
+no editable project, so the server refuses it with "Use Send to Pluraprint in the Pluraprint
+panel.", and the plugin shows a warning and opens its panel.

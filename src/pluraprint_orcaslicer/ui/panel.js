@@ -1,7 +1,7 @@
 // Renders the view model the plugin posts ({ type: "state" }) twice, as the full layout and as
 // the compact bar (CSS shows one by the panel's size), and posts intents back: ready, refresh,
-// send, clearPerson, dismiss and retrySync. Text is always set with textContent; nothing from
-// the plugin is parsed as HTML.
+// handoff, send, clearPerson, dismiss and retrySync. Text is always set with textContent;
+// nothing from the plugin is parsed as HTML.
 (function () {
   "use strict";
 
@@ -289,7 +289,8 @@
   function onMessage(message) {
     if (!message) return;
     if (message.type === "state") render(message);
-    else if (message.type === "refresh") post("refresh");
+    // Both ask for a call back on Orca's UI thread, which serves the page's messages.
+    else if (message.type === "refresh" || message.type === "handoff") post(message.type);
   }
 
   function connect(attempt) {

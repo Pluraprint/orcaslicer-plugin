@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import pytest
 
+from pluraprint_orcaslicer.agent import Handoff
 from pluraprint_orcaslicer.api import BundleAnswer, Rendering, ServerClient
 from pluraprint_orcaslicer.app import FOLLOW_SECONDS, App
 from pluraprint_orcaslicer.bundle import BundleStore, render
@@ -865,6 +866,147 @@ def test_orca_print_events_warn(connected: Harness) -> None:
     (notification,) = connected.host.notifications
     assert notification[0] == "warning"
     assert "Send to Pluraprint" in notification[1]
+
+
+def test_print_events_reopen_a_closed_panel(connected: Harness) -> None:
+    closed = close_panel(connected)
+
+    connected.app.on_lifecycle("UploadStarted")
+
+    assert connected.panel is not closed
+
+
+def test_pluraprint_agent_jobs_do_not_warn(connected: Harness) -> None:
+    connected.app.on_lifecycle("PrintJobStarted", pluraprint=True)
+    connected.app.on_lifecycle("SendJobStarted", pluraprint=True)
+    connected.worker.run()
+    assert connected.host.notifications == []
+
+    # A print-host upload never comes from the agent.
+    connected.app.on_lifecycle("UploadStarted", pluraprint=True)
+    connected.worker.run()
+    assert [level for level, _ in connected.host.notifications] == ["warning"]
+
+
+# -- Orca's Print and Send through the printer agent ---------------------------------------
+
+
+def test_orca_print_sends_the_project(connected: Harness, ready_status: ProjectStatus) -> None:
+    connected.server.uploads.append(status("received", retryAfterSeconds=3))
+    connected.server.statuses.append(ready_status)
+    closed = close_panel(connected)
+    handoff, queued = Handoff(), list[Callable[[], None]]()
+
+    connected.app.hand_off(handoff, queued.append)  # Orca's job thread.
+
+    assert connected.panel is not closed  # The panel shows what happens next.
+    assert handoff.state.phase == "waiting"
+    (export,) = queued
+    export()  # Orca's UI thread.
+
+    assert handoff.state.phase == "exporting"
+    assert len(connected.host.exported) == 1
+
+    connected.worker.run()
+
+    assert handoff.state.phase == "sent"
+    assert connected.app.state.send.phase == "slicing"
+    assert connected.outbox == []
+    assert connected.worker.run_later() == [3.0]
+    assert connected.app.state.send.phase == "ready"
+
+
+def test_orca_print_asks_the_page_without_orca_queue(connected: Harness) -> None:
+    connected.server.uploads.append(status("received"))
+    handoff = Handoff()
+
+    connected.app.hand_off(handoff, None)
+
+    assert connected.panel.messages[-1] == {"type": "handoff"}
+    connected.message("handoff")
+    connected.message("ready")  # A page that just loaded asks too; one export only.
+
+    assert len(connected.host.exported) == 1
+    assert handoff.state.phase == "exporting"
+
+
+def test_orca_print_is_refused_with_the_reason(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    handoff = Handoff()
+
+    connected.app.hand_off(handoff, lambda task: task())
+    connected.worker.run()
+
+    reason = "Identify yourself with your card, PIN or QR code."
+    assert handoff.state.phase == "failed"
+    assert handoff.state.message == reason
+    assert connected.host.exported == []
+    assert connected.host.notifications == [("error", reason)]
+
+
+def test_orca_print_is_refused_while_sending(connected: Harness) -> None:
+    connected.server.uploads.append(status("received"))
+    connected.message("send")
+    handoff = Handoff()
+
+    connected.app.hand_off(handoff, lambda task: task())
+
+    assert handoff.state.message == (
+        "Pluraprint is already sending a project. Try again when it's done."
+    )
+
+
+def test_orca_cancels_the_upload(connected: Harness) -> None:
+    handoff = Handoff()
+    connected.app.hand_off(handoff, lambda task: task())
+
+    handoff.cancel()
+    connected.worker.run()
+
+    assert connected.app.state.send == SendState()
+    assert connected.outbox == []
+
+
+def test_orca_cancels_before_the_export(connected: Harness) -> None:
+    handoff, queued = Handoff(), list[Callable[[], None]]()
+    connected.app.hand_off(handoff, queued.append)
+
+    handoff.cancel()
+    queued[0]()
+
+    assert connected.host.exported == []
+    assert connected.app.state.send == SendState()
+
+
+@pytest.mark.parametrize(
+    "export_error", [None, RuntimeError("disk full")], ids=["upload", "export"]
+)
+def test_orca_print_failures_end_the_job(
+    connected: Harness, export_error: Exception | None
+) -> None:
+    connected.host.export_error = export_error
+    connected.server.uploads.append(HttpError(413, "too_large", "The project is too large."))
+    handoff = Handoff()
+
+    connected.app.hand_off(handoff, lambda task: task())
+    connected.worker.run()
+
+    assert handoff.state.phase == "failed"
+    assert handoff.state.message == connected.app.state.send.message
+
+
+def test_a_second_orca_print_replaces_a_waiting_one(connected: Harness) -> None:
+    first, second = Handoff(), Handoff()
+    queued = list[Callable[[], None]]()
+
+    connected.app.hand_off(first, queued.append)
+    connected.app.hand_off(second, queued.append)
+
+    assert first.state.phase == "failed"
+    for task in queued:
+        task()
+    assert second.state.phase == "exporting"
+    assert len(connected.host.exported) == 1
 
 
 def test_a_closing_panel_does_not_break_the_app(

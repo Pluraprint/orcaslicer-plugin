@@ -13,7 +13,7 @@ from pluraprint_orcaslicer.bundle import (
     preset_file,
     render,
 )
-from pluraprint_orcaslicer.constants import BUNDLE_ID, CHECK_CAPABILITY, CHECK_REFERENCE
+from pluraprint_orcaslicer.constants import AGENT_ID, BUNDLE_ID, CHECK_CAPABILITY, CHECK_REFERENCE
 from pluraprint_orcaslicer.contracts import Bundle
 from pluraprint_orcaslicer.manifest import Color, Limit, Manifest
 from tests.conftest import full, preset
@@ -131,6 +131,18 @@ def test_render_points_processes_at_the_slicing_check(bundle_doc: Bundle) -> Non
         assert files[path]["plugins"] == [CHECK_REFERENCE]
     assert "slicing_pipeline_plugin" not in files["filament/PLA Red.json"]
     assert "plugins" not in files["machine/Bambu Lab X1C 0.4.json"]
+
+
+def test_render_routes_machines_through_the_printer_agent(bundle_doc: Bundle) -> None:
+    changed = copy.deepcopy(bundle_doc)
+    for raw in changed["presets"]:
+        raw["settings"]["printer_agent"] = "moonraker"
+    files = render(changed).files
+
+    assert files["machine/Bambu Lab X1C 0.4.json"]["printer_agent"] == AGENT_ID
+    assert files["machine/Prusa MK4- 0.4.json"]["printer_agent"] == AGENT_ID
+    assert "printer_agent" not in files["process/0.20mm Standard.json"]
+    assert "printer_agent" not in files["filament/PLA Red.json"]
 
 
 def without(bundle: Bundle, ref: str) -> Bundle:

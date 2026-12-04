@@ -13,6 +13,8 @@ Every call into Orca's plugin API lives here. Threading rules (from Orca's bindi
   bare UI callback such as a notification link.
 - A panel's ``on_close`` and a notification's ``on_click`` run on the UI thread
   (``src/slic3r/plugin/host/PluginHostUi.cpp``).
+- ``printer_address()`` reads the preset bundle, so it belongs to the UI thread too; the printer
+  agent calls it from ``start_discovery``, which Orca calls there.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from typing import Any
 
 import orca  # Exists only inside OrcaSlicer; see stubs/orca.
 
+from pluraprint_orcaslicer.agent import PrinterAddress
 from pluraprint_orcaslicer.constants import PLUGIN_KEY
 from pluraprint_orcaslicer.host import MessageHandler, NotificationLevel
 from pluraprint_orcaslicer.selection import PresetEdits, Selection
@@ -91,6 +94,16 @@ class OrcaHost:
 
     def export_project(self, path: Path) -> None:
         orca.host.plater().export_3mf_copy(str(path))
+
+    def printer_address(self) -> PrinterAddress:
+        """Where the selected machine preset says its printer is. UI thread only."""
+        bundle = orca.host.preset_bundle()
+
+        def value(key: str) -> str:
+            found = bundle.full_config_value(key)
+            return "" if found is None else str(found)
+
+        return PrinterAddress(value("print_host"), value("printhost_port"), value("printer_model"))
 
     def reload_bundle(self, bundle_id: str) -> None:
         orca.host.preset.bundles.reload_local(bundle_id)

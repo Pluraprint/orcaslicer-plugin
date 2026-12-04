@@ -27,6 +27,10 @@ pages: requests, jobs, and the job you just sent, ready for its owner, colors an
   on the server, so the estimate you see is the one the print will use.
 - **Follows the job.** The panel shows uploading and slicing progress, then the job number, print
   time, material and cost, and the tab opens the job's page.
+- **Makes Orca's Print button send to Pluraprint (experimental).** As an OrcaSlicer printer
+  agent, the plugin offers one virtual Pluraprint printer, and Orca's **Print** and **Send** hand
+  the project to **Send to Pluraprint**. It needs Orca's printer agents turned on, which Desktop
+  does; see [Desktop integration](docs/desktop-integration.md#orcas-print-and-send).
 - **Brings the station pages into Orca.** Desktop signs the tab in with a one-time link, so the
   tab never holds a password or a lasting key.
 

@@ -22,7 +22,8 @@ Every request and response is typed by `schemas/protocol-1.json`, exported from 
 
 | Module | Responsibility |
 | --- | --- |
-| `plugin.py` | What Orca loads: the package class, the panel capability and the slicing check. The only module that imports `orca`, with `orca_host.py` |
+| `plugin.py` | What Orca loads: the package class, the panel, the tab, the slicing check and the printer agent. The only module that imports `orca`, with `orca_host.py` |
+| `agent.py` | `PluraprintAgent`: the printer agent's virtual printer and its hand-off of Orca's Print and Send to the app (experimental) |
 | `orca_host.py` | `OrcaHost`, the one implementation of the `Host` protocol (`host.py`) on Orca's API |
 | `app.py` | `App`: the state machine. Starts the channel loop, syncs presets, sends projects, renders the panel |
 | `state.py` | Immutable `State`, `blockers()` (why Send is disabled) and `view()` (the panel's view model) |
@@ -46,6 +47,8 @@ Orca is strict about threads, and the plugin follows three rules:
    a time, so state changes never race.
 3. **Orca's slicing thread** runs the slicing check, which reads only the cached manifest and the
    slice's own configuration.
+4. **Orca's job thread** runs a Print or Send through the printer agent and waits in
+   `PluraprintAgent.hand_over()` while the UI thread exports and the worker uploads.
 
 Lifecycle events arrive on whatever thread raised them. Instead of reading Orca there, the app
 posts `refresh` to the page, and the page's reply arrives back on the UI thread. The page also
@@ -66,8 +69,9 @@ for the bar. Orca remembers where the person left the pane.
 Closing the pane calls `on_close` on Orca's UI thread. The app leaves it closed and pushes a
 notification with a **Show it** link. Orca files a pane under the plugin that is running on the
 thread that opens it, so the link's callback, which runs on the UI thread outside any plugin call,
-opens the pane from a short-lived plugin thread. Only the printer agent's Print and Send reopen a
-closed pane on their own (`App.request_attention`).
+opens the pane from a short-lived plugin thread. Only a print the person starts in Orca reopens a
+closed pane on its own (`App.request_attention`): Print or Send through the printer agent, and
+any other Print, Send or print-host upload, which the panel then warns about.
 
 ## Presets
 
@@ -111,3 +115,32 @@ reset). Orca has no API to bring a tab to the front, so the panel's result card 
 the worker uploads it as multipart with the declaration, streaming from disk with progress. The
 app polls the project until the server has sliced it or refused it, for at most 15 minutes, and
 removes the exported file either way.
+
+## The printer agent (experimental)
+
+Orca's **Print** and **Send** stay on screen. With Orca's `use_printer_agents` preference on, which
+Desktop sets, they go through the printer agent of the selected machine preset, and every
+Pluraprint machine preset names Pluraprint's (`printer_agent: pluraprint`, owned by the plugin).
+The agent (`agent.py`, bound in `plugin.py`) turns them into **Send to Pluraprint**:
+
+- **One virtual printer.** Orca keys a non-Bambu agent's printer by the machine preset's print
+  host (`GUI_App::select_machine`), adds it with the preset's model and connects it, so the agent
+  accepts any device id Orca connects and reports an idle printer with working storage, repeated
+  every 10 seconds so Orca keeps it online. Only a preset without a print host has the agent
+  announce a printer itself, as `pluraprint`. Commands other than status and version requests
+  answer Orca's "not supported".
+- **The hand-off.** Orca 2.5.3 opens its own print dialog, then runs a job that first checks the
+  connection with an empty `verify_job` (answered at once) and then calls `start_local_print` (or
+  `start_send_gcode_to_sdcard` for Send) on its job thread. The agent ignores the sliced file Orca
+  made, creates a `Handoff` and asks the app to send. The app opens the panel, exports the project
+  on the UI thread through Orca's queue for it (`set_queue_on_main_fn`, else a round trip through
+  the page), and uploads it as **Send to Pluraprint** does, reporting progress to Orca's job. The
+  job succeeds once the server has the project; the panel follows the slicing.
+- **Refusals and cancelling.** If **Send to Pluraprint** would be disabled, the job fails, the
+  panel opens and a notification gives the panel's reason. Cancelling Orca's job stops the upload.
+- **Orca's dialogs.** With OrcaSlicer#16709, an agent can take over Orca's print and send dialogs;
+  the agent answers `DialogMode.Takeover`, so Print goes straight to the hand-off. Orca 2.5.3 has
+  no such mode and shows its dialog.
+
+PrintJobStarted and SendJobStarted for the agent's printer don't warn; every other Print, Send or
+upload Orca starts does.

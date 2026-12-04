@@ -35,6 +35,7 @@ _NOT_TWEAKS = frozenset(
         "filament_settings_id",
         "slicing_pipeline_plugin",
         "plugins",
+        "printer_agent",
         "post_process",
     }
 )

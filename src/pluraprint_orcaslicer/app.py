@@ -8,6 +8,9 @@ Threads, and what may run on each:
 - **Channel thread**: long-polls Desktop for the session (tokens, person, sync hint).
 - **Worker thread**: bundle sync, matching, uploads and reports, one at a time.
 - **Slicing thread**: the slicing check, which only reads the current manifest.
+- **Orca's job thread**: Orca's Print or Send through the Pluraprint printer agent waits there
+  (``agent.PluraprintAgent.hand_over``) while the app exports on the UI thread and uploads on
+  the worker, as **Send to Pluraprint** does.
 
 State is immutable and replaced under a lock; every change re-renders the panel.
 """
@@ -27,6 +30,7 @@ from typing import Any, Final, cast
 
 from pluraprint_orcaslicer import declaration as declarations
 from pluraprint_orcaslicer.__about__ import __version__
+from pluraprint_orcaslicer.agent import Handoff
 from pluraprint_orcaslicer.api import ServerClient, describe
 from pluraprint_orcaslicer.bundle import BundleStore, render
 from pluraprint_orcaslicer.channel import ChannelClient
@@ -43,7 +47,7 @@ from pluraprint_orcaslicer.http import HttpClient, HttpError, NetworkError
 from pluraprint_orcaslicer.launch import Launch, LaunchError, launch_path, read_launch
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import SELECTION_KEYS, Selection
-from pluraprint_orcaslicer.state import SendState, State, SyncState, blockers, view
+from pluraprint_orcaslicer.state import Blocker, SendState, State, SyncState, blockers, view
 from pluraprint_orcaslicer.tab import Connection, StationTab, TabHandle
 from pluraprint_orcaslicer.tls import create_ssl_context
 from pluraprint_orcaslicer.ui import panel_html
@@ -61,8 +65,10 @@ MATCHING_QUIET_SECONDS: Final = 0.4
 MAX_BACKOFF_SECONDS: Final = 30.0
 #: When the server is still preparing print settings and doesn't say how long to wait.
 SETTINGS_RETRY_SECONDS: Final = 30.0
-#: Notify about Orca's own Print and Send, which Pluraprint refuses.
+#: Orca's own Print, Send and print-host upload. Pluraprint refuses them unless they go through
+#: its printer agent.
 _PRINT_EVENTS: Final = frozenset({"UploadStarted", "PrintJobStarted", "SendJobStarted"})
+_ALREADY_SENDING: Final = "Pluraprint is already sending a project. Try again when it's done."
 
 
 class App:
@@ -101,6 +107,8 @@ class App:
         self._last_report: ChannelReport | None = None
         self._token_lock = threading.Lock()
         self._tab = StationTab(self._worker.submit)
+        #: Orca's Print or Send waiting for the UI thread to export the project.
+        self._handoff: Handoff | None = None
 
     # -- Lifecycle ------------------------------------------------------------------------
 
@@ -195,6 +203,9 @@ class App:
         match kind:
             case "ready":
                 self._on_ui_ready()
+                self._start_handoff()
+            case "handoff":
+                self._start_handoff()
             case "refresh":
                 self.refresh_selection()
             case "send":
@@ -251,10 +262,13 @@ class App:
             self._schedule_matching()
             self._report()
 
-    def on_lifecycle(self, event: str) -> None:
-        """Any thread. Ask the page to call back on the UI thread."""
+    def on_lifecycle(self, event: str, *, pluraprint: bool = False) -> None:
+        """Any thread, inside Orca's call into the plugin. Ask the page to call back on the UI
+        thread. ``pluraprint`` says the event is about the Pluraprint printer agent's printer,
+        whose Print and Send become **Send to Pluraprint**."""
         self._post({"type": "refresh"})
-        if event in _PRINT_EVENTS:
+        if event in _PRINT_EVENTS and not (pluraprint and event != "UploadStarted"):
+            self.request_attention()
             self._worker.submit(
                 lambda: self._host.notify(
                     "warning",
@@ -278,18 +292,58 @@ class App:
 
     # -- Sending --------------------------------------------------------------------------
 
-    def send(self) -> None:
+    def hand_off(
+        self, handoff: Handoff, run_on_ui: Callable[[Callable[[], None]], None] | None
+    ) -> None:
+        """Orca's Print or Send through the Pluraprint printer agent: send the project as
+        **Send to Pluraprint** would. Orca's job thread, inside its call into the plugin.
+
+        The export needs the UI thread. ``run_on_ui`` is Orca's queue for it, given to the
+        agent; without it the panel page, which Orca's UI thread serves, is asked to call back.
+        The panel opens even if the person closed it, since it shows what happens next.
+        """
+        with self._lock:
+            previous, self._handoff = self._handoff, handoff
+        if previous is not None:
+            previous.update("failed", message=_ALREADY_SENDING)
+        self.request_attention()
+        if run_on_ui is not None:
+            try:
+                run_on_ui(self._start_handoff)
+            except Exception:  # noqa: BLE001 - fall back to the page.
+                _log.warning("agent.queue_unavailable", exc_info=True)
+            else:
+                return
+        self._post({"type": "handoff"})
+
+    def _start_handoff(self) -> None:
+        """UI thread. Start a waiting hand-off, once."""
+        with self._lock:
+            handoff = self._handoff
+            if handoff is None or handoff.state.phase != "waiting":
+                return
+            self._handoff = None
+        self.send(handoff)
+
+    def send(self, handoff: Handoff | None = None) -> None:
         """Export the project and hand it to the worker. UI thread only."""
         self.refresh_selection()
         state = self._state
-        if blockers(state) or self._storage is None:
+        found = blockers(state)
+        if found or self._storage is None:
             self._render()
+            if handoff is not None:
+                self._refuse(handoff, _refusal(found))
             return
         session = cast("ChannelSession", state.session)
         person = session["person"]
         manifest = state.manifest
         if person is None or manifest is None or state.orca_version is None:
+            if handoff is not None:
+                self._refuse(handoff, _refusal([]))
             return
+        if handoff is not None and not handoff.update("exporting"):
+            return  # Orca cancelled it.
         self._update(send=SendState("exporting"))
         outbox = self._storage / "outbox"
         path = outbox / f"{uuid.uuid4().hex}.3mf"
@@ -298,7 +352,10 @@ class App:
             self._host.export_project(path)
         except Exception as error:  # noqa: BLE001 - Orca raises RuntimeError and others.
             _log.warning("send.export_failed", exc_info=True)
-            self._update(send=SendState("failed", message=f"Couldn't prepare the project: {error}"))
+            message = f"Couldn't prepare the project: {error}"
+            self._update(send=SendState("failed", message=message))
+            if handoff is not None:
+                handoff.update("failed", message=message)
             _remove(path)
             return
         opened = session.get("openedJob")
@@ -312,8 +369,14 @@ class App:
                 person=person,
                 orca_version=orca_version,
                 edited_from=edited_from,
+                handoff=handoff,
             )
         )
+
+    def _refuse(self, handoff: Handoff, sentence: str) -> None:
+        """Orca's Print or Send can't go ahead: end its job and say why."""
+        if handoff.update("failed", message=sentence):
+            self._worker.submit(lambda: self._host.notify("error", sentence))
 
     def _upload(
         self,
@@ -324,9 +387,11 @@ class App:
         person: Any,
         orca_version: str,
         edited_from: int | None,
+        handoff: Handoff | None = None,
     ) -> None:
         server = self._server
         assert server is not None
+        failure: str | None = None
         try:
             declaration = declarations.declaration(
                 selection=selection,
@@ -337,29 +402,45 @@ class App:
                 edited_from_job_id=edited_from,
             )
             self._update(send=SendState("uploading", progress=0.0))
-            status = server.upload(path, declaration, progress=self._upload_progress())
+            if handoff is not None:
+                handoff.update("uploading", progress=0.0)
+            status = server.upload(path, declaration, progress=self._upload_progress(handoff))
+        except _CancelledError:
+            self._update(send=SendState())
+            return
         except declarations.DeclarationError as error:
-            self._update(send=SendState("failed", message=str(error)))
+            failure = str(error)
             return
         except HttpError as error:
-            self._update(send=SendState("failed", message=describe(error, orca_version)))
+            failure = describe(error, orca_version)
             return
         except NetworkError as error:
-            self._update(send=SendState("failed", message=f"Couldn't reach Pluraprint. {error}"))
+            failure = f"Couldn't reach Pluraprint. {error}"
             return
         finally:
             _remove(path)
+            if failure is not None:
+                self._update(send=SendState("failed", message=failure))
+                if handoff is not None:
+                    handoff.update("failed", message=failure)
+        # Orca's job ends here; the panel follows the slicing.
+        if handoff is not None:
+            handoff.update("sent")
         self._follow(status, deadline=self._clock() + FOLLOW_SECONDS)
 
-    def _upload_progress(self) -> Callable[[int, int], None]:
+    def _upload_progress(self, handoff: Handoff | None) -> Callable[[int, int], None]:
         last = -1
 
         def progress(sent: int, total: int) -> None:
             nonlocal last
+            if handoff is not None and handoff.cancelled:
+                raise _CancelledError
             percent = int(sent * 100 / total) if total else 100
             if percent != last:
                 last = percent
                 self._update(send=SendState("uploading", progress=percent / 100))
+                if handoff is not None:
+                    handoff.update("uploading", progress=percent / 100)
 
         return progress
 
@@ -661,6 +742,20 @@ class App:
 
 class _SyncError(Exception):
     pass
+
+
+class _CancelledError(Exception):
+    """Orca cancelled the Print or Send whose project is uploading."""
+
+
+def _refusal(found: list[Blocker]) -> str:
+    """Why Orca's Print or Send can't go ahead, in the panel's words."""
+    for blocker in found:
+        if blocker.code != "sending":
+            return blocker.message
+    if found:
+        return _ALREADY_SENDING
+    return "Pluraprint isn't ready to send yet."
 
 
 def _run_detached(task: Callable[[], None]) -> None:
