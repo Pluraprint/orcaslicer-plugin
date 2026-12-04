@@ -6,7 +6,16 @@ Every call into Orca's plugin API lives here. Threading rules (from Orca's bindi
   thread; the app calls them only from panel messages, which Orca delivers there.
 - ``preset.bundles.reload_local()`` and ``ui.push_notification()`` marshal to the UI thread
   and block the caller until it has run them; the app calls them from its worker.
-- ``ui.create_dock_panel()`` and ``panel.post()`` may be called from any thread.
+- ``ui.create_dock_panel()``, ``ui.create_window()`` and their handles' ``post()``, ``close()``
+  and ``is_open()`` may be called from any thread: creation, posts and closes are queued to the
+  UI thread in order. Both files the new pane or window under the plugin that is running on the
+  calling thread, which is how Orca closes it when the plugin unloads (and remembers a pane's
+  layout), so the app opens them only from its own threads or from Orca's calls into the
+  plugin, never from a bare UI callback such as a notification link or ``queue_on_main``.
+- A panel's or window's ``on_message`` and ``on_close`` and a notification's ``on_click`` run on
+  the UI thread (``src/slic3r/plugin/host/PluginHostUi.cpp``).
+- ``printer_address()`` reads the preset bundle, so it belongs to the UI thread too; the printer
+  agent calls it from ``start_discovery``, which Orca calls there.
 """
 
 from __future__ import annotations
@@ -17,13 +26,20 @@ from typing import Any
 
 import orca  # Exists only inside OrcaSlicer; see stubs/orca.
 
+from pluraprint_orcaslicer.agent import PrinterAddress
 from pluraprint_orcaslicer.constants import PLUGIN_KEY
 from pluraprint_orcaslicer.host import MessageHandler, NotificationLevel
 from pluraprint_orcaslicer.selection import PresetEdits, Selection
 
 PANEL_TITLE = "Pluraprint"
-PANEL_WIDTH = 340
-PANEL_HEIGHT = 600
+#: The panel opens as a compact bar under the 3D view; the person can dock it at a side or float
+#: it, and Orca restores where they left it. Sizes are in DIPs; a bottom dock uses the height.
+PANEL_DOCK = "bottom"
+PANEL_WIDTH = 720
+PANEL_HEIGHT = 92
+#: The job window, in DIPs; Orca centers it on its main window.
+WINDOW_WIDTH = 900
+WINDOW_HEIGHT = 700
 
 _LEVELS = {
     "info": "RegularNotificationLevel",
@@ -41,6 +57,20 @@ class _DockPanel:
 
     def show(self) -> None:
         self._handle.show()
+
+    def is_open(self) -> bool:
+        return bool(self._handle.is_open())
+
+
+class _Window:
+    def __init__(self, handle: Any) -> None:
+        self._handle = handle
+
+    def post(self, message: dict[str, Any]) -> None:
+        self._handle.post(message)
+
+    def close(self) -> None:
+        self._handle.close()
 
     def is_open(self) -> bool:
         return bool(self._handle.is_open())
@@ -83,6 +113,16 @@ class OrcaHost:
     def export_project(self, path: Path) -> None:
         orca.host.plater().export_3mf_copy(str(path))
 
+    def printer_address(self) -> PrinterAddress:
+        """Where the selected machine preset says its printer is. UI thread only."""
+        bundle = orca.host.preset_bundle()
+
+        def value(key: str) -> str:
+            found = bundle.full_config_value(key)
+            return "" if found is None else str(found)
+
+        return PrinterAddress(value("print_host"), value("printhost_port"), value("printer_model"))
+
     def reload_bundle(self, bundle_id: str) -> None:
         orca.host.preset.bundles.reload_local(bundle_id)
 
@@ -96,13 +136,42 @@ class OrcaHost:
             height=PANEL_HEIGHT,
             on_message=on_message,
             on_close=on_close,
-            dock="right",
+            dock=PANEL_DOCK,
         )
         return _DockPanel(handle)
 
-    def notify(self, level: NotificationLevel, text: str) -> None:
+    def open_window(
+        self, html: str, title: str, on_message: MessageHandler, on_close: Callable[[], None]
+    ) -> _Window:
+        handle = orca.host.ui.create_window(
+            html=html,
+            title=title,
+            width=WINDOW_WIDTH,
+            height=WINDOW_HEIGHT,
+            on_message=on_message,
+            on_close=on_close,
+            style=orca.host.ui.WINDOW_MODELESS,
+        )
+        return _Window(handle)
+
+    def notify(
+        self,
+        level: NotificationLevel,
+        text: str,
+        *,
+        link: str | None = None,
+        on_link: Callable[[], None] | None = None,
+    ) -> None:
         levels = orca.host.ui.NotificationLevel
-        orca.host.ui.push_notification(getattr(levels, _LEVELS[level]), text)
+        if link is None or on_link is None:
+            orca.host.ui.push_notification(getattr(levels, _LEVELS[level]), text)
+            return
+
+        def clicked() -> bool:
+            on_link()
+            return True  # Close the notification.
+
+        orca.host.ui.push_notification(getattr(levels, _LEVELS[level]), text, link, clicked)
 
     def _data_dir(self) -> Path:
         """Orca's data directory: the parent of ``orca_plugins``, where the plugin is installed."""

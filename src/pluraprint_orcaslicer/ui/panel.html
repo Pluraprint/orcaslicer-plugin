@@ -14,12 +14,30 @@
     </style>
   </head>
   <body>
+    <!-- The compact bar: shown instead of the full layout when the panel is short (docked at the
+         bottom, as it opens by default). Both render the same view model. -->
+    <section class="bar" aria-label="Pluraprint">
+      <span class="mark" title="Pluraprint"><!--! brand:icon-tiny-rounded.svg --></span>
+      <div class="bar-person" id="bar-person" hidden>
+        <span class="bar-person-name" id="bar-person-name"></span>
+        <button type="button" class="link" id="bar-clear-person" hidden>Not you?</button>
+      </div>
+      <ul class="chips" id="bar-chips" aria-label="Your job" hidden></ul>
+      <p class="bar-line" id="bar-line" role="status" aria-live="polite"></p>
+      <div class="bar-actions">
+        <button type="button" class="secondary" id="bar-dismiss" hidden>Done</button>
+        <button type="button" class="primary bar-send" id="bar-send" disabled aria-describedby="bar-line">
+          <span id="bar-send-label">Send to Pluraprint</span>
+          <span class="bar-progress" id="bar-progress" hidden>
+            <span class="progress-bar" id="bar-progress-bar"></span>
+          </span>
+        </button>
+      </div>
+    </section>
+
     <header class="header">
       <div class="brand">
-        <svg class="mark" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-          <rect x="1.5" y="1.5" width="13" height="13" rx="3.5" />
-          <path d="M5.5 11.5v-7h3a2.25 2.25 0 0 1 0 4.5h-3" />
-        </svg>
+        <span class="mark"><!--! brand:icon-tiny-rounded.svg --></span>
         <span>Pluraprint</span>
       </div>
       <div class="where" id="where"></div>

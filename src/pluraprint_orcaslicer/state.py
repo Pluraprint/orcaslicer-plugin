@@ -60,6 +60,8 @@ class State:
     send: SendState = field(default_factory=SendState)
     #: Whether the Pluraprint tab is loaded, where a sent job is finished.
     station_tab: bool = False
+    #: Whether the sent job's window is open, which is where it is finished then.
+    job_window: bool = False
 
     @property
     def connected(self) -> bool:
@@ -133,11 +135,13 @@ def display_name(name: str | None) -> str | None:
 def view(state: State) -> dict[str, Any]:
     """The panel's view model: plain data, every string ready to show."""
     found = blockers(state)
+    notice = _notice(state, found)
     return {
         "type": "state",
         "version": __version__,
         "header": _header(state),
-        "notice": _notice(state, found),
+        "notice": notice,
+        "summary": _summary(state, found, notice),
         "person": _person(state),
         "job": _job(state) if state.manifest is not None and state.session is not None else None,
         "blockers": [{"code": b.code, "message": b.message} for b in found],
@@ -173,6 +177,34 @@ def _notice(state: State, found: list[Blocker]) -> dict[str, Any] | None:
             "text": first.message,
         }
     return None
+
+
+def _summary(
+    state: State, found: list[Blocker], notice: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The one line the compact bar has room for: what matters most right now."""
+    send = state.send
+    if send.phase == "ready" and send.result is not None:
+        return None  # The result line takes its place.
+    if send.phase == "failed" and send.message:
+        return {"tone": "critical", "text": send.message}
+    if send.busy:
+        return {"tone": "info", "text": send.message or _busy_text(send)}
+    waiting = [blocker for blocker in found if blocker.code != "sending"]
+    if waiting:
+        tone = notice["tone"] if notice is not None else "warning"
+        return {"tone": tone, "text": waiting[0].message}
+    return _matching(state)
+
+
+def _busy_text(send: SendState) -> str:
+    if send.phase == "uploading" and send.progress is not None:
+        return f"Uploading {round(send.progress * 100)}%"
+    if send.phase == "slicing":
+        return "Pluraprint is slicing the project…"
+    if send.phase == "uploading":
+        return "Uploading…"
+    return "Preparing the project…"
 
 
 def _person(state: State) -> dict[str, Any] | None:
@@ -278,13 +310,22 @@ def _send(state: State, found: list[Blocker]) -> dict[str, Any]:
         "phase": send.phase,
         "progress": send.progress,
         "message": send.message,
-        "result": _result(result, station_tab=state.station_tab)
+        "result": _result(result, where=_where(state))
         if send.phase == "ready" and result is not None
         else None,
     }
 
 
-def _result(result: ProjectResult, *, station_tab: bool) -> dict[str, Any]:
+def _where(state: State) -> str | None:
+    """Where the person finishes a sent job: its window, else the Pluraprint tab."""
+    if state.job_window:
+        return "its window"
+    if state.station_tab:
+        return "the Pluraprint tab"
+    return None
+
+
+def _result(result: ProjectResult, *, where: str | None) -> dict[str, Any]:
     facts: list[dict[str, str]] = [{"label": "Job", "value": f"#{result['jobId']}"}]
     duration = result.get("durationSeconds")
     if duration is not None:
@@ -298,8 +339,11 @@ def _result(result: ProjectResult, *, station_tab: bool) -> dict[str, Any]:
     models = result.get("models") or []
     if len(models) > 1:
         facts.append({"label": "Prints on", "value": ", ".join(models)})
-    hint = "Finish it in the Pluraprint tab: owner, colors and approval." if station_tab else None
-    return {"title": "Sent to Pluraprint", "facts": facts, "hint": hint}
+    hint = f"Finish it in {where}: owner, colors and approval." if where else None
+    line = f"Sent · Job #{result['jobId']}"
+    if where:
+        line += f" · Finish in {where}"
+    return {"title": "Sent to Pluraprint", "facts": facts, "hint": hint, "line": line}
 
 
 def _duration(seconds: float) -> str:

@@ -10,6 +10,7 @@ from email.policy import HTTP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
 import pytest
 
@@ -50,6 +51,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(int(status), body)
             elif kind == "empty-error":
                 self._json(int(status), {"code": "nope", "error": ""})
+            elif kind.startswith("retry-"):
+                body = {"code": "print_settings_unavailable", "error": "Not ready."}
+                self._json(int(status), body, {"Retry-After": unquote(kind.removeprefix("retry-"))})
             else:
                 self._send(int(status), b"<html>no</html>", "text/html")
         elif self.path == "/redirect":
@@ -124,7 +128,7 @@ def test_get_sends_identity_and_returns_json(server: str, client: HttpClient) ->
 
 
 def test_json_body_round_trip(server: str, client: HttpClient) -> None:
-    body = {"machine": "machine:x1c-04", "filaments": [{"slot": 1, "color": None}]}
+    body = {"machine": "machine:BAMBU_LAB_X1C:0.4", "filaments": [{"slot": 1, "color": None}]}
 
     answer = client.request("POST", f"{server}/echo", json_body=body).json()
 
@@ -150,6 +154,20 @@ def test_error_body_supplies_code_and_message(server: str, client: HttpClient) -
     assert raised.value.code == "token_expired"
     assert raised.value.message == "Your session expired."
     assert str(raised.value) == "HTTP 401 token_expired: Your session expired."
+
+
+@pytest.mark.parametrize(
+    ("header", "seconds"),
+    [("12", 12.0), ("0.5", 0.5), ("Wed, 21 Oct 2026 07:28:00 GMT", None), ("-3", None)],
+)
+def test_retry_after_is_read_in_seconds(
+    server: str, client: HttpClient, header: str, seconds: float | None
+) -> None:
+    with pytest.raises(HttpError) as raised:
+        client.request("GET", f"{server}/status/503/retry-{quote(header)}")
+
+    assert raised.value.code == "print_settings_unavailable"
+    assert raised.value.retry_after == seconds
 
 
 def test_empty_error_message_keeps_the_status_sentence(server: str, client: HttpClient) -> None:
@@ -196,7 +214,7 @@ def test_multipart_upload_is_well_formed(server: str, client: HttpClient, tmp_pa
     content = bytes(range(256)) * 3000  # Several chunks.
     project.write_bytes(content)
     body = Multipart(
-        fields={"declaration": {"machine": "machine:x1c-04", "note": "naïve"}},
+        fields={"declaration": {"machine": "machine:BAMBU_LAB_X1C:0.4", "note": "naïve"}},
         file_field="project",
         file_path=project,
         file_name='my "best"\r\nproject.3mf',
@@ -214,7 +232,7 @@ def test_multipart_upload_is_well_formed(server: str, client: HttpClient, tmp_pa
     assert declaration.get_param("name", header="content-disposition") == "declaration"
     assert declaration.get_content_type() == "application/json"
     assert json.loads(declaration.get_content()) == {
-        "machine": "machine:x1c-04",
+        "machine": "machine:BAMBU_LAB_X1C:0.4",
         "note": "naïve",
     }
     assert upload.get_param("name", header="content-disposition") == "project"

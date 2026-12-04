@@ -145,6 +145,34 @@ class FakePanel:
         return next(m for m in reversed(self.messages) if m["type"] == "state")
 
 
+class FakeWindow:
+    def __init__(
+        self, html: str, title: str, on_message: MessageHandler, on_close: Callable[[], None]
+    ) -> None:
+        self.html = html
+        self.title = title
+        self.on_message = on_message
+        self.on_close = on_close
+        self.messages: list[dict[str, Any]] = []
+        self.open = True
+
+    def post(self, message: dict[str, Any]) -> None:
+        self.messages.append(copy.deepcopy(message))
+
+    def close(self) -> None:
+        # Orca closes the window later on its UI thread, then calls on_close.
+        if self.open:
+            self.open = False
+            self.on_close()
+
+    def is_open(self) -> bool:
+        return self.open
+
+    @property
+    def nonce(self) -> str:
+        return self.html.split('data-nonce="', 1)[1].split('"', 1)[0]
+
+
 class FakeHost:
     """``Host`` without OrcaSlicer: records what the app asks of Orca."""
 
@@ -157,7 +185,11 @@ class FakeHost:
         self.exported: list[Path] = []
         self.reloads: list[str] = []
         self.notifications: list[tuple[NotificationLevel, str]] = []
+        #: Links shown in notifications, by notification text.
+        self.links: dict[str, tuple[str, Callable[[], None]]] = {}
         self.panel: FakePanel | None = None
+        self.windows: list[FakeWindow] = []
+        self.window_error: Exception | None = None
 
     def storage_dir(self) -> Path:
         return self.root / "storage"
@@ -190,8 +222,30 @@ class FakeHost:
         self.panel = FakePanel(html, on_message, on_close)
         return self.panel
 
-    def notify(self, level: NotificationLevel, text: str) -> None:
+    def open_window(
+        self, html: str, title: str, on_message: MessageHandler, on_close: Callable[[], None]
+    ) -> FakeWindow:
+        if self.window_error is not None:
+            raise self.window_error
+        window = FakeWindow(html, title, on_message, on_close)
+        self.windows.append(window)
+        return window
+
+    @property
+    def open_windows(self) -> list[FakeWindow]:
+        return [window for window in self.windows if window.open]
+
+    def notify(
+        self,
+        level: NotificationLevel,
+        text: str,
+        *,
+        link: str | None = None,
+        on_link: Callable[[], None] | None = None,
+    ) -> None:
         self.notifications.append((level, text))
+        if link is not None and on_link is not None:
+            self.links[text] = (link, on_link)
 
 
 @pytest.fixture

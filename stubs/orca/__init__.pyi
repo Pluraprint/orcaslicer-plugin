@@ -8,6 +8,7 @@ from typing import Any, TypeVar
 
 from . import host as host
 from . import pages as pages
+from . import printer_agent as printer_agent
 from . import script as script
 from . import slicing as slicing
 
@@ -42,6 +43,7 @@ class LifecycleEvent(Enum):
 class LifecycleEventContext:
     name: str
     msg: str
+    device_id: str
     index: int
     dirty: bool
 

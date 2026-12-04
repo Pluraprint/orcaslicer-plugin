@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from pluraprint_orcaslicer.__about__ import __version__
-from pluraprint_orcaslicer.constants import BUNDLE_ID, CHECK_CAPABILITY, CHECK_REFERENCE
+from pluraprint_orcaslicer.constants import AGENT_ID, BUNDLE_ID, CHECK_CAPABILITY, CHECK_REFERENCE
 from pluraprint_orcaslicer.contracts import (
     Bundle,
     BundleFilament,
@@ -59,6 +59,7 @@ _OWNED_KEYS: Final = frozenset(
         "compatible_prints",
         "slicing_pipeline_plugin",
         "plugins",
+        "printer_agent",
         # Orca's interface runs post-processing scripts when it slices; never from a preset.
         "post_process",
         *_SETTINGS_ID.values(),
@@ -195,6 +196,10 @@ def _preset_json(
             machine_names[ref] for ref in info.machines if ref in machine_names
         ]
         content["compatible_prints"] = []
+    if info.kind == "machine":
+        # Orca's Print and Send go through the Pluraprint printer agent when Orca uses printer
+        # agents (``use_printer_agents``); otherwise Orca ignores this.
+        content["printer_agent"] = AGENT_ID
     if info.kind == "process":
         content["slicing_pipeline_plugin"] = [CHECK_CAPABILITY]
         content["plugins"] = [CHECK_REFERENCE]

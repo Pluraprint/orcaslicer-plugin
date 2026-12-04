@@ -53,11 +53,12 @@ hint that changes whenever preset-relevant data on the server changes, a reset c
 reset, and the job a project was opened from. The plugin renews the token through the session
 before it expires.
 
-## The Pluraprint tab
+## The Pluraprint tab and the job window
 
 For `POST /v1/station-page`, Desktop asks the server for a one-time sign-in link for this station
-and the requested target. The link must be on the instance origin from the launch file; the
-plugin refuses any other. Opening it signs the tab's browser in as the station and redirects to
+and the requested target: the station's home or a job, for the tab or the job window. The link
+must be on the instance origin from the launch file; the plugin refuses any other. Opening it
+signs that browser in as the station and redirects to
 the target, so a reload never replays it. It carries no person: the station pages identify people
 as they do in any kiosk.
 
@@ -66,3 +67,17 @@ as they do in any kiosk.
 The plugin writes its presets to `user/<preset folder>/_local/pluraprint/`. Desktop should not
 write there. Processes reference the slicing check as `pluraprint;;Pluraprint slicing check`, so
 the plugin must be installed and enabled for those presets to slice.
+
+## Orca's Print and Send
+
+Pluraprint machine presets point Orca's print host at the instance's upload endpoint and name the
+Pluraprint printer agent (`printer_agent`, which the plugin writes; don't change it).
+
+Turn on Orca's printer agents before every start, so **Print** and **Send** become
+**Send to Pluraprint**: in `OrcaSlicer.conf` (JSON, in Orca's data directory), set
+`"use_printer_agents": true` in the `"app"` object, keeping every other key. Orca's default is
+off. The printer agent is experimental; see [Architecture](architecture.md#the-printer-agent-experimental).
+
+With printer agents off, **Print** and **Send** upload to the print host instead. That upload has
+no editable project, so the server refuses it with "Use Send to Pluraprint in the Pluraprint
+panel.", and the plugin shows a warning and opens its panel.

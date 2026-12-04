@@ -35,3 +35,12 @@ LAUNCH_FILE_ENV: Final = "PLURAPRINT_ORCA_LAUNCH"
 
 #: OrcaSlicer versions this plugin version was qualified on (``docs/qualification.md``).
 QUALIFIED_ORCA_VERSIONS: Final = frozenset({"2.5.3"})
+
+#: The printer agent's id. Pluraprint machine presets store it in ``printer_agent``, and Orca's
+#: agent registry and saved devices are keyed by it, so it must never change.
+AGENT_ID: Final = "pluraprint"
+#: The printer agent's capability name and what Orca shows for the agent and its printer.
+AGENT_CAPABILITY: Final = "Pluraprint"
+#: The virtual printer's device id when a machine preset has no print host to key it by.
+DEVICE_ID: Final = "pluraprint"
+DEVICE_NAME: Final = "Pluraprint"

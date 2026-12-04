@@ -274,15 +274,17 @@ def test_result_card(ready: State, ready_status: ProjectStatus) -> None:
             {"label": "Prints on", "value": "Bambu Lab X1 Carbon, Original Prusa MK4"},
         ],
         "hint": None,
+        "line": "Sent · Job #1042",
     }
+    assert view(state)["summary"] is None
 
 
 def test_result_card_points_to_the_tab(ready: State, ready_status: ProjectStatus) -> None:
     state = replace(ready, station_tab=True, send=SendState("ready", result=ready_status["result"]))
 
-    assert view(state)["send"]["result"]["hint"] == (
-        "Finish it in the Pluraprint tab: owner, colors and approval."
-    )
+    result = view(state)["send"]["result"]
+    assert result["hint"] == "Finish it in the Pluraprint tab: owner, colors and approval."
+    assert result["line"] == "Sent · Job #1042 · Finish in the Pluraprint tab"
 
 
 def test_result_card_leaves_out_unknown_facts(ready: State) -> None:
@@ -331,3 +333,50 @@ def test_display_name() -> None:
     assert display_name(full("PLA Red")) == "PLA Red"
     assert display_name("Generic PLA") == "Generic PLA"
     assert display_name(None) is None
+
+
+# -- The compact bar's one line ----------------------------------------------------------
+
+
+def test_summary_when_ready_is_the_matching_line(ready: State) -> None:
+    assert view(ready)["summary"] == {"tone": "ok", "text": "3 printers can take this job"}
+
+
+def test_summary_without_matching_is_empty(ready: State) -> None:
+    assert view(replace(ready, matching=None))["summary"] is None
+
+
+def test_summary_shows_the_most_important_blocker(ready: State) -> None:
+    state = replace(ready, selection=replace(ready.selection, has_objects=False))
+
+    assert view(state)["summary"] == {"tone": "warning", "text": "Add a model to the plate."}
+
+
+def test_summary_takes_the_notice_tone(launch: Launch) -> None:
+    assert view(State(launch=launch))["summary"] == {
+        "tone": "warning",
+        "text": "Waiting for Pluraprint Desktop…",
+    }
+
+
+@pytest.mark.parametrize(
+    ("send", "text"),
+    [
+        (SendState("exporting"), "Preparing the project…"),
+        (SendState("uploading"), "Uploading…"),
+        (SendState("uploading", progress=0.426), "Uploading 43%"),
+        (SendState("slicing"), "Pluraprint is slicing the project…"),
+        (SendState("slicing", message="Queued behind 2 projects."), "Queued behind 2 projects."),
+    ],
+)
+def test_summary_while_sending(ready: State, send: SendState, text: str) -> None:
+    assert view(replace(ready, send=send))["summary"] == {"tone": "info", "text": text}
+
+
+def test_summary_after_a_failed_send(ready: State) -> None:
+    state = replace(ready, send=SendState("failed", message="The project is too large to send."))
+
+    assert view(state)["summary"] == {
+        "tone": "critical",
+        "text": "The project is too large to send.",
+    }
