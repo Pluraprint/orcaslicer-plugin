@@ -7,6 +7,7 @@ import pytest
 
 from pluraprint_orcaslicer.api import (
     BUNDLE_PATH,
+    IDEMPOTENCY_HEADER,
     MATCHING_PATH,
     PROJECTS_PATH,
     BundleAnswer,
@@ -106,11 +107,12 @@ def test_upload_sends_the_project_and_declaration(
     def progress(sent: int, total: int) -> None:
         pass
 
-    status = server.upload(project, declaration, progress=progress)
+    status = server.upload(project, declaration, progress=progress, idempotency_key="send-1")
 
     assert status == ready_status
     (call,) = http.calls
     assert (call.method, call.url, call.timeout) == ("POST", f"{ORIGIN}{PROJECTS_PATH}", 600)
+    assert call.headers == {"Authorization": "Bearer token-1", IDEMPOTENCY_HEADER: "send-1"}
     assert call.progress is progress
     assert call.multipart is not None
     assert call.multipart.fields == {"declaration": declaration}
@@ -118,6 +120,49 @@ def test_upload_sends_the_project_and_declaration(
     assert call.multipart.file_path == project
     assert call.multipart.file_name == "project.3mf"
     assert call.multipart.file_type == "model/3mf"
+
+
+def test_upload_puts_the_declaration_before_the_project(tokens: Tokens, tmp_path: Path) -> None:
+    """The server reads the declaration first and refuses a project that comes before it."""
+    project = tmp_path / "f00d.3mf"
+    project.write_bytes(b"PK3mf")
+    declaration = cast("ProjectDeclaration", {"machine": "machine:BAMBU_LAB_X1C:0.4"})
+    server, http = client(tokens, json_response({"id": "p"}))
+
+    server.upload(project, declaration, idempotency_key="send-1")
+
+    multipart = http.calls[0].multipart
+    assert multipart is not None
+    body = b"".join(multipart.chunks()).decode()
+    boundary = f"--{multipart.boundary}"
+    parts = body.split(boundary)
+    assert parts[0] == ""
+    assert parts[-1] == "--\r\n"
+    declaration_part, project_part = parts[1:-1]
+    assert declaration_part == (
+        '\r\nContent-Disposition: form-data; name="declaration"\r\n'
+        "Content-Type: application/json\r\n\r\n"
+        '{"machine":"machine:BAMBU_LAB_X1C:0.4"}\r\n'
+    )
+    assert project_part == (
+        '\r\nContent-Disposition: form-data; name="project"; filename="project.3mf"\r\n'
+        "Content-Type: model/3mf\r\n\r\nPK3mf\r\n"
+    )
+
+
+def test_upload_retries_a_token_with_the_same_idempotency_key(
+    tokens: Tokens, tmp_path: Path, ready_status: ProjectStatus
+) -> None:
+    project = tmp_path / "f00d.3mf"
+    project.write_bytes(b"3mf")
+    declaration = cast("ProjectDeclaration", {})
+    server, http = client(
+        tokens, HttpError(401, "token_invalid", "Expired."), json_response(ready_status)
+    )
+
+    server.upload(project, declaration, idempotency_key="send-1")
+
+    assert [call.headers[IDEMPOTENCY_HEADER] for call in http.calls] == ["send-1", "send-1"]
 
 
 def test_project_quotes_the_id(tokens: Tokens, ready_status: ProjectStatus) -> None:
@@ -191,6 +236,27 @@ def test_other_errors_are_not_retried(tokens: Tokens, error: HttpError) -> None:
         ),
         ("token_missing", "Pluraprint didn't accept this kiosk. Restart Pluraprint Desktop."),
         ("token_invalid", "Pluraprint didn't accept this kiosk. Restart Pluraprint Desktop."),
+        ("project_refused", "The server's own sentence."),
+        (
+            "project_too_large",
+            "This project is larger than Pluraprint accepts. "
+            "Split it into smaller projects and send each one.",
+        ),
+        ("project_not_found", "Pluraprint no longer has this upload. Send the project again."),
+        (
+            "upload_conflict",
+            "Pluraprint already took a different project for this send. Send it again.",
+        ),
+        ("busy", "Pluraprint is busy. Try again in a moment."),
+        (
+            "slicing_unavailable",
+            "This Pluraprint server doesn't slice projects from OrcaSlicer. "
+            "Ask your administrator.",
+        ),
+        (
+            "print_host_refused",
+            "Pluraprint takes projects only through Send to Pluraprint in its panel.",
+        ),
         ("limit_exceeded", "The server's own sentence."),
     ],
 )
