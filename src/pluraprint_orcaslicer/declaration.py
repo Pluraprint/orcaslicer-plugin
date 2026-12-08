@@ -1,16 +1,17 @@
 """What the plugin tells the server about a project it sends.
 
 The server slices the project itself from the presets the refs name; the declaration says
-which presets were chosen, what the person changed for this job, and who sends it.
+which Pluraprint presets the project's presets come from, every setting the project changes
+from them (``origins``), and who sends it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from typing import Final, Literal
+from typing import Final
 
+from pluraprint_orcaslicer import origins
 from pluraprint_orcaslicer.__about__ import __version__
 from pluraprint_orcaslicer.constants import PROTOCOL
 from pluraprint_orcaslicer.contracts import (
@@ -22,40 +23,6 @@ from pluraprint_orcaslicer.contracts import (
 )
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import PresetEdits, Selection
-
-#: Keys that describe a preset rather than a setting, or that the plugin writes; never sent
-#: as tweaks. Orca's preset metadata is among them, as the server ignores it in a preset.
-_NOT_TWEAKS: Final = frozenset(
-    {
-        "name",
-        "inherits",
-        "compatible_printers",
-        "compatible_prints",
-        "compatible_printers_condition",
-        "compatible_prints_condition",
-        "printer_settings_id",
-        "print_settings_id",
-        "filament_settings_id",
-        "slicing_pipeline_plugin",
-        "plugins",
-        "printer_agent",
-        "version",
-        "is_custom_defined",
-        "url",
-        "type",
-        "setting_id",
-        "filament_id",
-        "from",
-        "description",
-        "instantiation",
-        "include",
-        "renamed_from",
-        "base_id",
-        "user_id",
-        "updated_time",
-        "created_time",
-    }
-)
 
 #: Process settings the server refuses to take from a project (``fnmatch`` patterns): scripts
 #: (``post_process``), the output's name, every G-code template and Orca's read-only options.
@@ -83,23 +50,24 @@ class DeclarationError(Exception):
     """The selection cannot be declared; the panel shows why before this happens."""
 
 
-def refusals(selection: Selection) -> list[Refusal]:
+def refusals(selection: Selection, manifest: Manifest | None) -> list[Refusal]:
     """What in the selection the server refuses, so Send stays disabled until it changes.
 
     Printer settings are Pluraprint's, so any change to them is refused. Of the process
     settings, ``REFUSED_PROCESS_SETTINGS`` are. A project prints one plate or every plate.
     """
     found: list[Refusal] = []
-    if _changes(selection.machine_edits):
+    if _without_metadata(selection.machine_edits):
         found.append(
             Refusal(
                 "printer_changed",
                 "Pluraprint uses its own printer settings. Revert your printer changes to send.",
             )
         )
-    refused = sorted(
-        {key for key, _ in _changes(selection.process_edits) if is_refused_process_setting(key)}
+    process_changes = (
+        origins.resolve(selection, manifest).process_changes(selection) if manifest else []
     )
+    refused = sorted({key for key, _ in process_changes if is_refused_process_setting(key)})
     if refused:
         named = ", ".join(refused[:_NAMED_KEYS])
         if len(refused) > _NAMED_KEYS:
@@ -107,8 +75,8 @@ def refusals(selection: Selection) -> list[Refusal]:
         found.append(
             Refusal(
                 "process_setting_refused",
-                f"Pluraprint doesn't take changes to {named} from OrcaSlicer. "
-                "Revert them in the process preset to send.",
+                f"Pluraprint doesn't take {named} from OrcaSlicer. "
+                "Use the Pluraprint process preset's value to send.",
             )
         )
     if selection.plates is not None and len(set(selection.plates)) > 1:
@@ -126,12 +94,13 @@ def is_refused_process_setting(key: str) -> bool:
 
 
 def filament_slots(selection: Selection, manifest: Manifest) -> list[FilamentSlot]:
+    resolved = origins.resolve(selection, manifest)
     slots: list[FilamentSlot] = []
     colors = selection.colors
-    for index, name in enumerate(selection.filaments):
-        preset = manifest.find("filament", name)
-        if preset is None:
+    for index, origin in enumerate(resolved.filaments):
+        if origin is None:
             raise DeclarationError(f"Filament {index + 1} isn't a Pluraprint filament.")
+        preset = origin.preset
         swatch = colors[index].upper() if index < len(colors) and colors[index] else None
         changed = swatch is not None and (preset.color is None or preset.color.hex != swatch)
         slots.append({"slot": index + 1, "ref": preset.ref, "color": swatch if changed else None})
@@ -141,13 +110,12 @@ def filament_slots(selection: Selection, manifest: Manifest) -> list[FilamentSlo
 
 
 def matching_request(selection: Selection, manifest: Manifest) -> MatchingRequest:
-    machine = manifest.find("machine", selection.printer)
-    process = manifest.find("process", selection.process)
-    if machine is None or process is None:
-        raise DeclarationError("Choose a Pluraprint printer and process preset.")
+    resolved = origins.resolve(selection, manifest)
+    if resolved.machine is None or resolved.process is None:
+        raise DeclarationError("Choose a Pluraprint printer.")
     return {
-        "machine": machine.ref,
-        "process": process.ref,
+        "machine": resolved.machine.preset.ref,
+        "process": resolved.process.preset.ref,
         "filaments": filament_slots(selection, manifest),
     }
 
@@ -162,7 +130,7 @@ def declaration(
     edited_from_job_id: int | None = None,
     request_id: str | None = None,
 ) -> ProjectDeclaration:
-    refused = refusals(selection)
+    refused = refusals(selection, manifest)
     if refused:
         raise DeclarationError(refused[0].message)
     request = matching_request(selection, manifest)
@@ -175,7 +143,7 @@ def declaration(
         "machine": request["machine"],
         "process": request["process"],
         "filaments": request["filaments"],
-        "tweaks": tweaks(selection),
+        "tweaks": tweaks(selection, manifest),
         "plates": None if selection.plates is None else sorted(set(selection.plates)),
         "person": {"userId": person["userId"], "stationGrants": dict(person["stationGrants"])},
         "requestId": request_id,
@@ -183,32 +151,31 @@ def declaration(
     }
 
 
-def tweaks(selection: Selection) -> list[Tweak]:
-    result: list[Tweak] = []
-    result.extend(_tweaks("machine", selection.machine_edits, slots=[None]))
-    result.extend(_tweaks("process", selection.process_edits, slots=[None]))
-    edited = selection.filament_edits
-    if edited is not None:
-        slots = [index + 1 for index, name in enumerate(selection.filaments) if name == edited.name]
-        result.extend(_tweaks("filament", edited, slots=slots))
+def tweaks(selection: Selection, manifest: Manifest) -> list[Tweak]:
+    """Every setting the project changes from the Pluraprint presets it comes from.
+
+    The printer's unsaved edits are included so the server can name them when it refuses them;
+    the panel refuses them first.
+    """
+    resolved = origins.resolve(selection, manifest)
+    result: list[Tweak] = [
+        {"scope": "machine", "slot": None, "key": key, "value": value}
+        for key, value in _without_metadata(selection.machine_edits)
+    ]
+    result.extend(
+        {"scope": "process", "slot": None, "key": key, "value": value}
+        for key, value in resolved.process_changes(selection)
+    )
+    for slot in range(1, len(resolved.filaments) + 1):
+        result.extend(
+            {"scope": "filament", "slot": slot, "key": key, "value": value}
+            for key, value in resolved.filament_changes(selection, slot)
+        )
     return result
 
 
-def _tweaks(
-    scope: Literal["machine", "process", "filament"],
-    edits: PresetEdits | None,
-    slots: Iterable[int | None],
-) -> list[Tweak]:
-    changes = _changes(edits)
-    return [
-        {"scope": scope, "slot": slot, "key": key, "value": value}
-        for slot in slots
-        for key, value in changes
-    ]
-
-
-def _changes(edits: PresetEdits | None) -> list[tuple[str, str]]:
-    """The person's changes to a preset, without what describes the preset itself."""
+def _without_metadata(edits: PresetEdits | None) -> list[tuple[str, str]]:
+    """A preset's unsaved edits, without what describes the preset itself."""
     if edits is None:
         return []
-    return [(key, value) for key, value in edits.changes if key not in _NOT_TWEAKS]
+    return [(key, value) for key, value in edits.changes if key not in origins.NOT_SETTINGS]

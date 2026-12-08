@@ -28,7 +28,7 @@ Every request and response is typed by `schemas/protocol-1.json`, exported from 
 | `app.py` | `App`: the state machine. Starts the channel loop, syncs presets, sends projects, renders the panel |
 | `state.py` | Immutable `State`, `blockers()` (why Send is disabled) and `view()` (the panel's view model) |
 | `bundle.py`, `manifest.py` | Render a server bundle into Orca preset files; swap them into place; remember what each preset is |
-| `selection.py`, `check.py` | Read what is selected in Orca and decide what Pluraprint would refuse |
+| `selection.py`, `origins.py`, `check.py` | Read what is selected in Orca, find the Pluraprint preset each comes from and what the project changes, and decide what Pluraprint would refuse |
 | `declaration.py` | Build the declaration that travels with a project |
 | `launch.py`, `channel.py`, `api.py`, `http.py`, `tls.py` | The launch file, the local channel, the server API and a standard-library HTTP client |
 | `tab.py` | `StationView`: signs the Pluraprint tab or the job window in to the station pages and steers them |
@@ -88,6 +88,7 @@ under `_local/pluraprint/`:
   `_local/pluraprint/…` names;
 - settings the plugin owns, such as `post_process`, are removed from what the server sent;
 - each process names the slicing check in `slicing_pipeline_plugin` and `plugins`;
+- each process and filament ends its notes with the line naming it ([Project settings](#project-settings));
 - a preset that disappears from the bundle while it is selected is kept as a tombstone the check
   refuses, so Orca never loses the person's current selection mid-edit.
 
@@ -138,6 +139,26 @@ again after the `Retry-After` it gives, bounded to 30 seconds, up to four attemp
 polls the project until the server has sliced it or refused it, for at most 15 minutes, and
 removes the exported file either way. A result without a cost shows no cost.
 
+## Project settings
+
+People print with their own settings. The server slices a project with the Pluraprint presets
+its presets come from, plus every setting the project changes from them, within the limits
+Pluraprint sets for each material. `origins.py` finds where each preset in use comes from:
+
+- the printer must **be** a Pluraprint printer preset;
+- a filament is a Pluraprint filament, or a **copy** a person saved from one: every preset the
+  plugin writes ends its notes (`notes`, `filament_notes`) with `pluraprint-ref: <ref>`, and
+  Orca copies the notes with the settings, so the line names the material;
+- the process is a Pluraprint process, a copy of one, or **any other** process preset, which is
+  compared with the printer's default Pluraprint process.
+
+The declaration's `tweaks` are every setting each preset in use sets differently from its
+Pluraprint preset, read as Orca serializes both (`Host.read_presets`), for the process and for
+each filament slot on its own; unsaved edits, saved copies and settings a reopened project
+brought with it all count. The slicing check and the panel check the values that will slice
+against the limits of the Pluraprint preset each one comes from, and the server checks the
+changes again (`processTweaksIssue`, `filamentTweaksProblem`) before it slices.
+
 The server refuses some changes outright, so **Send to Pluraprint** stays disabled while the
 selection has one (`declaration.refusals`, shown by `state.blockers`):
 
@@ -148,7 +169,7 @@ selection has one (`declaration.refusals`, shown by `state.blockers`):
 - a subset of more than one plate. Orca 2.5 gives plugins no plate list, so the plugin sends
   every plate today.
 
-The slicing check doesn't repeat these: it sees resolved settings, not what the person changed.
+The slicing check doesn't repeat these: it sees resolved settings, not what the project changed.
 Errors the server answers are shown by their stable code (`api.describe`); `project_refused`
 shows the server's own sentence.
 

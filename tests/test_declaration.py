@@ -18,8 +18,17 @@ from pluraprint_orcaslicer.declaration import (
     tweaks,
 )
 from pluraprint_orcaslicer.manifest import Manifest
+from pluraprint_orcaslicer.origins import ref_line
 from pluraprint_orcaslicer.selection import PresetEdits, Selection
-from tests.conftest import full, schema_errors, selection
+from tests.conftest import (
+    BASE_FILAMENT,
+    BASE_PROCESS,
+    full,
+    in_use,
+    preset,
+    schema_errors,
+    selection,
+)
 
 SHA256 = "0123456789abcdef" * 4
 
@@ -68,11 +77,7 @@ def test_declaration_matches_the_schema(
 def test_declaration_with_tweaks_matches_the_schema(
     manifest: Manifest, person: ChannelPerson
 ) -> None:
-    edited = replace(
-        selection(),
-        process_edits=PresetEdits(full("0.20mm Standard"), (("layer_height", "0.16"),)),
-        filament_edits=PresetEdits(full("PLA Red"), (("nozzle_temperature", "225"),)),
-    )
+    edited = in_use(process={"layer_height": "0.16"}, filaments={1: {"nozzle_temperature": "225"}})
 
     declared = declaration(
         selection=edited,
@@ -117,36 +122,63 @@ def test_filament_color_is_declared_only_when_changed(
     assert [slot["color"] for slot in slots] == expected
 
 
-def test_tweaks_leave_out_preset_identity_keys() -> None:
-    edited = Selection(
-        config={"filament_settings_id": f"{full('PLA Red')};{full('PETG')};{full('PLA Red')}"},
-        machine_edits=PresetEdits("m", (("nozzle_diameter", "0.6"), ("name", "Mine"))),
-        process_edits=PresetEdits(
-            "p",
-            (
-                ("layer_height", "0.16"),
-                ("slicing_pipeline_plugin", ""),
-                ("inherits", "Other"),
-                ("from", "User"),
-                ("updated_time", "1800000000"),
-            ),
-        ),
-        filament_edits=PresetEdits(full("PLA Red"), (("nozzle_temperature", "225"),)),
+def test_tweaks_are_every_change_from_the_pluraprint_presets(manifest: Manifest) -> None:
+    chosen = selection(filament_settings_id=f'"{full("PLA Red")}";"{full("PLA Red")}"')
+    edited = in_use(
+        replace(chosen, machine_edits=PresetEdits("m", (("nozzle_diameter", "0.6"),))),
+        process={
+            "layer_height": "0.16",
+            "slicing_pipeline_plugin": "",
+            "inherits": "Other",
+            "notes": "mine",
+            "updated_time": "1800000000",
+        },
+        filaments={2: {"nozzle_temperature": "225"}},
     )
 
-    assert tweaks(edited) == [
+    # Each slot on its own: only the second slot changed its filament.
+    assert tweaks(edited, manifest) == [
         {"scope": "machine", "slot": None, "key": "nozzle_diameter", "value": "0.6"},
         {"scope": "process", "slot": None, "key": "layer_height", "value": "0.16"},
-        {"scope": "filament", "slot": 1, "key": "nozzle_temperature", "value": "225"},
-        {"scope": "filament", "slot": 3, "key": "nozzle_temperature", "value": "225"},
+        {"scope": "filament", "slot": 2, "key": "nozzle_temperature", "value": "225"},
+    ]
+
+
+def test_a_saved_copy_is_sent_as_its_pluraprint_preset_with_changes(manifest: Manifest) -> None:
+    red = preset(manifest, "filament", "material:7:color:13:BAMBU_LAB_X1C:0.4")
+    chosen = selection(filament_settings_id=f'"My hot PLA";"{full("PETG Any color")}"')
+    edited = in_use(
+        chosen,
+        filaments={1: {"nozzle_temperature": "230", "filament_notes": ref_line(red.ref)}},
+    )
+    # The copy is compared with the Pluraprint filament it was saved from.
+    edited = replace(
+        edited,
+        baselines={**edited.baselines, ("filament", red.full_name): BASE_FILAMENT},
+    )
+
+    assert matching_request(edited, manifest)["filaments"][0]["ref"] == red.ref
+    assert tweaks(edited, manifest) == [
+        {"scope": "filament", "slot": 1, "key": "nozzle_temperature", "value": "230"}
+    ]
+
+
+def test_any_process_is_compared_with_the_printers_default(manifest: Manifest) -> None:
+    standard = preset(manifest, "process", "quality:5:BAMBU_LAB_X1C:0.4")
+    chosen = selection(print_settings_id="My fine quality")
+    edited = in_use(chosen, process={"layer_height": "0.08"})
+    edited = replace(edited, baselines={("process", standard.full_name): BASE_PROCESS})
+
+    assert matching_request(edited, manifest)["process"] == standard.ref
+    assert tweaks(edited, manifest) == [
+        {"scope": "process", "slot": None, "key": "layer_height", "value": "0.08"}
     ]
 
 
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
-        ({"printer_settings_id": "Generic printer"}, "printer and process"),
-        ({"print_settings_id": "Generic process"}, "printer and process"),
+        ({"printer_settings_id": "Generic printer"}, "Choose a Pluraprint printer"),
         ({"filament_settings_id": f'"{full("PLA Red")}";"Generic PLA"'}, "Filament 2 isn't"),
         ({"filament_settings_id": ""}, "Choose a Pluraprint filament"),
     ],
@@ -161,14 +193,14 @@ def test_matching_request_refuses_other_presets(
 # -- What the server refuses ---------------------------------------------------------------
 
 
-def test_nothing_is_refused_without_changes(ready_selection: Selection) -> None:
-    assert refusals(ready_selection) == []
+def test_nothing_is_refused_without_changes(ready_selection: Selection, manifest: Manifest) -> None:
+    assert refusals(in_use(ready_selection), manifest) == []
 
 
 def test_printer_changes_are_refused() -> None:
     edited = replace(selection(), machine_edits=PresetEdits("m", (("print_host", "10.0.0.5"),)))
 
-    assert refusals(edited) == [
+    assert refusals(edited, None) == [
         Refusal(
             "printer_changed",
             "Pluraprint uses its own printer settings. Revert your printer changes to send.",
@@ -181,7 +213,7 @@ def test_printer_preset_identity_is_not_a_change() -> None:
         selection(), machine_edits=PresetEdits("m", (("name", "Mine"), ("printer_agent", "")))
     )
 
-    assert refusals(edited) == []
+    assert refusals(edited, None) == []
 
 
 @pytest.mark.parametrize(
@@ -202,33 +234,29 @@ def test_refused_process_settings_mirror_the_server(key: str, refused: bool) -> 
     assert is_refused_process_setting(key) is refused
 
 
-def test_refused_process_changes_are_named() -> None:
-    edited = replace(
-        selection(),
-        process_edits=PresetEdits(
-            "p",
-            (
-                ("layer_height", "0.16"),
-                ("post_process", "/usr/bin/evil"),
-                ("filename_format", "{input_filename_base}.gcode"),
-            ),
-        ),
+def test_refused_process_changes_are_named(manifest: Manifest) -> None:
+    edited = in_use(
+        process={
+            "layer_height": "0.16",
+            "post_process": "/usr/bin/evil",
+            "filename_format": "{input_filename_base}.gcode",
+        }
     )
 
-    assert refusals(edited) == [
+    assert refusals(edited, manifest) == [
         Refusal(
             "process_setting_refused",
-            "Pluraprint doesn't take changes to filename_format, post_process from OrcaSlicer. "
-            "Revert them in the process preset to send.",
+            "Pluraprint doesn't take filename_format, post_process from OrcaSlicer. "
+            "Use the Pluraprint process preset's value to send.",
         )
     ]
 
 
-def test_many_refused_process_changes_are_counted() -> None:
+def test_many_refused_process_changes_are_counted(manifest: Manifest) -> None:
     keys = ("a_gcode", "b_gcode", "c_gcode", "d_gcode", "post_process")
-    edited = replace(selection(), process_edits=PresetEdits("p", tuple((k, "x") for k in keys)))
+    edited = in_use(process=dict.fromkeys(keys, "x"))
 
-    (refusal,) = refusals(edited)
+    (refusal,) = refusals(edited, manifest)
     assert "a_gcode, b_gcode, c_gcode and 2 more" in refusal.message
 
 
@@ -241,11 +269,11 @@ def test_refused_patterns_are_one_constant() -> None:
 def test_one_plate_or_every_plate_is_accepted(
     plates: tuple[int, ...] | None, refused: bool
 ) -> None:
-    assert bool(refusals(replace(selection(), plates=plates))) is refused
+    assert bool(refusals(replace(selection(), plates=plates), None)) is refused
 
 
 def test_a_subset_of_plates_is_refused() -> None:
-    assert refusals(replace(selection(), plates=(1, 2))) == [
+    assert refusals(replace(selection(), plates=(1, 2)), None) == [
         Refusal(
             "plates_refused",
             "Pluraprint prints one plate or every plate. Choose one plate, or send them all.",
