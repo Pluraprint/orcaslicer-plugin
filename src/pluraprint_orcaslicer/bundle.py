@@ -53,6 +53,7 @@ _OWNED_KEYS: Final = frozenset(
     {
         "name",
         "type",
+        "version",
         "from",
         "instantiation",
         "compatible_printers",
@@ -97,10 +98,11 @@ def render(
         presets.append(info)
         contents.append(_settings(raw))
 
+    version = _preset_version(bundle)
     machine_names = {p.ref: p.full_name for p in presets if p.kind == "machine"}
     files: dict[str, dict[str, Any]] = {}
     for info, settings in zip(presets, contents, strict=True):
-        files[preset_file(info)] = _preset_json(info, settings, machine_names)
+        files[preset_file(info)] = _preset_json(info, settings, machine_names, version)
 
     if previous is not None and previous_files is not None:
         for old in previous.presets:
@@ -116,7 +118,7 @@ def render(
             )
             names.claim(old.kind, old.name)
             presets.append(tombstone)
-            files[preset_file(tombstone)] = dict(content)
+            files[preset_file(tombstone)] = _from_older_plugin(old.kind, content, version)
 
     manifest = Manifest(
         revision=bundle["revision"],
@@ -177,12 +179,29 @@ def _settings(raw: BundleMachine | BundleProcess | BundleFilament) -> dict[str, 
     return {key: value for key, value in raw["settings"].items() if key not in _OWNED_KEYS}
 
 
+def _preset_version(bundle: Bundle) -> str:
+    """The version every preset file states; Orca refuses a local preset without one.
+
+    The Orca version the bundle was rendered for, as Orca writes its own presets.
+    """
+    return bundle["orca"]["version"]
+
+
+def _from_older_plugin(kind: Kind, content: Mapping[str, Any], version: str) -> dict[str, Any]:
+    """A kept preset file as Orca accepts it, whichever plugin version wrote it."""
+    fixed = {**content, "version": version}
+    if kind != "filament":
+        fixed.pop("compatible_prints", None)
+    return fixed
+
+
 def _preset_json(
-    info: PresetInfo, settings: Mapping[str, Any], machine_names: Mapping[str, str]
+    info: PresetInfo, settings: Mapping[str, Any], machine_names: Mapping[str, str], version: str
 ) -> dict[str, Any]:
     content: dict[str, Any] = {
         "type": info.kind,
         "name": info.name,
+        "version": version,
         "from": "User",
         "instantiation": "true",
         **settings,
@@ -195,6 +214,8 @@ def _preset_json(
         content["compatible_printers"] = [
             machine_names[ref] for ref in info.machines if ref in machine_names
         ]
+    if info.kind == "filament":
+        # Only filaments have this key; Orca refuses a process preset that sets it.
         content["compatible_prints"] = []
     if info.kind == "machine":
         # Orca's Print and Send go through the Pluraprint printer agent when Orca uses printer
