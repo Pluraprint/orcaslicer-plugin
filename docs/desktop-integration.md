@@ -49,6 +49,7 @@ Every call carries `Authorization: Bearer <channel key>`.
 | `GET /v1/session[?after=<revision>]` | The current `ChannelSession`. With `after`, held for up to 25 seconds until the revision moves past it, then answered either way |
 | `POST /v1/report` | The plugin's `ChannelReport`: its version, Orca's version, bundle revision, unsaved work and problems |
 | `POST /v1/person/clear` | The person pressed **Not you?** |
+| `POST /v1/person/request` | Orca's Print or Send with nobody identified: Desktop brings its identification forward, and the session names the person once they identify |
 | `POST /v1/station-page` | A `StationPage`: a one-time sign-in link to the station pages for a `StationTarget` (home or a job) |
 
 The session carries a short-lived server token for the station, the identified person, a sync

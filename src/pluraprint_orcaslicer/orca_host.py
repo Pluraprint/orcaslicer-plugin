@@ -64,6 +64,9 @@ class _DockPanel:
     def show(self) -> None:
         self._handle.show()
 
+    def hide(self) -> None:
+        self._handle.hide()
+
     def is_open(self) -> bool:
         return bool(self._handle.is_open())
 

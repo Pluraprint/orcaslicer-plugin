@@ -24,6 +24,10 @@ class Panel(Protocol):
 
     def show(self) -> None: ...
 
+    def hide(self) -> None:
+        """Hide the panel without closing it; its page keeps running."""
+        ...
+
     def is_open(self) -> bool: ...
 
 

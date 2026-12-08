@@ -11,6 +11,8 @@ from pluraprint_orcaslicer import agent
 from pluraprint_orcaslicer.agent import (
     CANCELED,
     FAILED,
+    IDENTIFY_SECONDS,
+    NOT_IDENTIFIED,
     NOT_SUPPORTED,
     START_SECONDS,
     SUCCESS,
@@ -383,3 +385,21 @@ def test_a_final_handoff_never_changes() -> None:
 
     assert handoff.state.phase == "sent"
     assert not handoff.cancelled
+
+
+def test_a_hand_over_waits_longer_for_someone_to_identify(recorder: Recorder) -> None:
+    clock = Clock()
+
+    def ticking() -> float:
+        clock.now += START_SECONDS / 2
+        return clock.now
+
+    app = App(lambda handoff: handoff.update("identifying"))
+    target = make_agent(recorder, gateway=app, clock=ticking)
+
+    assert target.hand_over("Benchy", None, None) == FAILED
+    app.join()
+    state = app.handoffs[0].state
+    assert state.message == NOT_IDENTIFIED
+    # Identifying has its own, longer deadline than starting the export.
+    assert clock.now >= IDENTIFY_SECONDS

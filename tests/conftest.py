@@ -159,12 +159,18 @@ class FakePanel:
         self.messages: list[dict[str, Any]] = []
         self.open = True
         self.shown = 0
+        #: Whether the person can see it; Orca shows a new panel until it is hidden.
+        self.visible = True
 
     def post(self, message: dict[str, Any]) -> None:
         self.messages.append(copy.deepcopy(message))
 
     def show(self) -> None:
         self.shown += 1
+        self.visible = True
+
+    def hide(self) -> None:
+        self.visible = False
 
     def is_open(self) -> bool:
         return self.open

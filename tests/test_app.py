@@ -42,6 +42,7 @@ from pluraprint_orcaslicer.selection import PresetEdits, Selection
 from pluraprint_orcaslicer.state import SendState
 from pluraprint_orcaslicer.ui import panel_html
 from tests.conftest import (
+    READY_CONFIG,
     FakeHost,
     FakeHttp,
     FakePanel,
@@ -84,6 +85,8 @@ class FakeChannel(ChannelClient):
         self.reports: list[ChannelReport] = []
         self.report_error: Exception | None = None
         self.cleared = 0
+        self.requested = 0
+        self.launch = launch
         self.station_targets: list[StationHome | StationJob] = []
 
     def session(self, after: int | None = None) -> ChannelSession:
@@ -104,6 +107,9 @@ class FakeChannel(ChannelClient):
 
     def clear_person(self) -> None:
         self.cleared += 1
+
+    def request_person(self) -> None:
+        self.requested += 1
 
     def station_page(self, target: StationHome | StationJob) -> StationPage:
         self.station_targets.append(target)
@@ -272,11 +278,12 @@ def connected(harness: Harness) -> Harness:
 # -- Starting ------------------------------------------------------------------------------
 
 
-def test_start_opens_the_panel_and_ready_renders_a_state(harness: Harness) -> None:
+def test_start_creates_a_hidden_panel_and_ready_renders_a_state(harness: Harness) -> None:
     harness.app.start()
 
     assert harness.worker.started
     assert harness.panel.html == panel_html()
+    assert harness.panel.visible is False  # Its page still runs the plugin's UI work.
     assert harness.panel.messages == []
 
     harness.message("ready")
@@ -1014,7 +1021,7 @@ def test_an_unreadable_selection_keeps_the_last_one(
     assert connected.app.state.selection is before
 
 
-def test_orca_print_events_warn(connected: Harness) -> None:
+def test_orca_print_events_to_a_pluraprint_printer_warn(connected: Harness) -> None:
     connected.panel.messages.clear()
 
     connected.app.on_lifecycle("PrintJobStarted")
@@ -1025,14 +1032,22 @@ def test_orca_print_events_warn(connected: Harness) -> None:
     (notification,) = connected.host.notifications
     assert notification[0] == "warning"
     assert "Send to Pluraprint" in notification[1]
+    link, show = connected.host.links[notification[1]]
+    assert link == "Show Pluraprint"
+    show()
+    assert connected.panel.visible is True
 
 
-def test_print_events_reopen_a_closed_panel(connected: Harness) -> None:
-    closed = close_panel(connected)
+def test_prints_to_the_persons_own_printers_are_theirs(connected: Harness) -> None:
+    connected.host.selection = replace(
+        connected.host.selection, config={**READY_CONFIG, "printer_settings_id": "My Prusa"}
+    )
+    connected.message("refresh")
 
-    connected.app.on_lifecycle("UploadStarted")
+    connected.app.on_lifecycle("PrintJobStarted")
+    connected.worker.run()
 
-    assert connected.panel is not closed
+    assert connected.host.notifications == []
 
 
 def test_pluraprint_agent_jobs_do_not_warn(connected: Harness) -> None:
@@ -1053,12 +1068,11 @@ def test_pluraprint_agent_jobs_do_not_warn(connected: Harness) -> None:
 def test_orca_print_sends_the_project(connected: Harness, ready_status: ProjectStatus) -> None:
     connected.server.uploads.append(status("received", retryAfterSeconds=3))
     connected.server.statuses.append(ready_status)
-    closed = close_panel(connected)
     handoff, queued = Handoff(), list[Callable[[], None]]()
 
     connected.app.hand_off(handoff, queued.append)  # Orca's job thread.
 
-    assert connected.panel is not closed  # The panel shows what happens next.
+    assert connected.panel.visible is False  # Orca's job shows the progress.
     assert handoff.state.phase == "waiting"
     (export,) = queued
     export()  # Orca's UI thread.
@@ -1090,17 +1104,43 @@ def test_orca_print_asks_the_page_without_orca_queue(connected: Harness) -> None
 
 
 def test_orca_print_is_refused_with_the_reason(connected: Harness) -> None:
-    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.host.selection = replace(connected.host.selection, has_objects=False)
     handoff = Handoff()
 
     connected.app.hand_off(handoff, lambda task: task())
     connected.worker.run()
 
-    reason = "Identify yourself to Pluraprint to send."
+    reason = "Add a model to the plate."
     assert handoff.state.phase == "failed"
     assert handoff.state.message == reason
     assert connected.host.exported == []
     assert connected.host.notifications == [("error", reason)]
+    assert connected.host.links[reason][0] == "Show Pluraprint"
+
+
+def test_orca_print_without_a_person_asks_desktop_and_waits(connected: Harness) -> None:
+    person = connected.channel.current["person"]
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    handoff, queued = Handoff(), list[Callable[[], None]]()
+
+    connected.app.hand_off(handoff, queued.append)
+    queued.pop()()  # Orca's UI thread.
+    connected.worker.run()
+
+    assert handoff.state.phase == "identifying"
+    assert connected.channel.requested == 1
+    assert connected.host.notifications == [
+        ("info", "Identify yourself in Pluraprint Desktop to send this print.")
+    ]
+    assert connected.host.exported == []
+
+    # Desktop identifies someone: the print goes ahead on Orca's UI thread.
+    connected.server.uploads.append(status("received"))
+    connected.app.apply_session(changed(connected.channel.current, person=person))
+    queued.pop()()
+
+    assert handoff.state.phase == "exporting"
+    assert len(connected.host.exported) == 1
 
 
 def test_orca_print_is_refused_while_sending(connected: Harness) -> None:
@@ -1222,39 +1262,38 @@ def close_panel(harness: Harness) -> FakePanel:
     return panel
 
 
-def test_closing_the_panel_says_how_to_get_it_back(connected: Harness) -> None:
+def test_closing_the_panel_hides_it_from_then_on(connected: Harness) -> None:
     closed = close_panel(connected)
     connected.worker.run()
 
-    link, show = connected.host.links["The Pluraprint panel is closed."]
-    assert link == "Show it"
-    assert connected.panel is closed
+    # A hidden panel takes its place, and nobody is told: the plugin menu shows it again.
+    assert connected.panel is not closed
+    assert connected.panel.visible is False
+    assert connected.host.notifications == []
 
-    show()
+
+def test_a_hidden_panel_keeps_the_plugin_working(connected: Harness) -> None:
+    close_panel(connected)
     connected.message("ready")
 
-    assert connected.panel is not closed
-    assert connected.panel.last_state["send"]["enabled"] is True
-
-
-def test_a_closed_panel_stays_closed(connected: Harness) -> None:
-    closed = close_panel(connected)
-    before = len(closed.messages)
-
-    connected.app.on_lifecycle("ObjectAdded")
     connected.app.apply_session(connected.channel.current)
     connected.worker.settle()
 
-    assert connected.panel is closed
-    assert len(closed.messages) == before
+    assert connected.panel.last_state["send"]["enabled"] is True
 
 
-def test_attention_reopens_a_closed_panel(connected: Harness) -> None:
-    closed = close_panel(connected)
+def test_the_panel_is_shown_again_after_the_person_showed_it(harness: Harness) -> None:
+    harness.app.start()
+    harness.app.open_panel()  # Orca's plugin menu.
+    assert harness.panel.visible is True
+    harness.app.stop()
 
-    connected.app.request_attention()
+    restarted = make_harness(
+        harness.host, harness.channel.launch, harness.channel.current, harness.bundle
+    )
+    restarted.app.start()
 
-    assert connected.panel is not closed
+    assert restarted.panel.visible is True
 
 
 def test_no_notice_when_the_plugin_stops(connected: Harness) -> None:
