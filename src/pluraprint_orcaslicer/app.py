@@ -325,8 +325,9 @@ class App:
         self._worker.submit(
             lambda: self._host.notify(
                 "warning",
-                "Pluraprint didn't get this print. Turn on Print and Send through Pluraprint "
-                "in Pluraprint Desktop, or use Send to Pluraprint in the Pluraprint panel.",
+                "Pluraprint didn't get this print. Turn on Use printer agents instead of print "
+                "hosts in OrcaSlicer's Preferences, or use Send to Pluraprint in the "
+                "Pluraprint panel.",
                 link=_SHOW_PANEL,
                 on_link=self._show_panel_from_link,
             )
