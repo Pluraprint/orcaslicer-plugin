@@ -5,7 +5,12 @@ top-level package, no declared dependencies), and copies it to ``dist/pluraprint
 
 Orca keys a local plugin by the installed file's stem, and Pluraprint's process presets
 reference the slicing check through that key, so the file is always ``pluraprint.whl``;
-the versioned wheel stays beside it with a SHA-256 for release manifests.
+the versioned wheel stays beside it with a SHA-256.
+
+``dist/pluraprint-plugin.json`` describes the build as Pluraprint's engine manifest names a
+plugin (``orcaPlugin`` without its ``url``): the version, the OrcaSlicer versions it was
+qualified on, and the wheel's SHA-256 and size. A release publishes it beside the wheel, and a
+development build of Pluraprint Desktop reads it from ``dist/`` to install a local build.
 
     uv run poe build
 """
@@ -13,6 +18,8 @@ the versioned wheel stays beside it with a SHA-256 for release manifests.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +30,24 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 PACKAGE = "pluraprint_orcaslicer"
 INSTALL_NAME = "pluraprint.whl"
+DESCRIPTOR_NAME = "pluraprint-plugin.json"
+
+sys.path.insert(0, str(ROOT / "src"))
+from pluraprint_orcaslicer.__about__ import __version__  # noqa: E402
+from pluraprint_orcaslicer.constants import QUALIFIED_ORCA_VERSIONS  # noqa: E402
+
+#: PEP 440 release, optionally a pre-release or development build: ``0.1.0``, ``0.2.0rc1``,
+#: ``0.2.0.dev0``.
+_PEP440 = re.compile(r"^(\d+\.\d+\.\d+)(?:\.?((?:a|b|rc|dev)\d+))?$")
+
+
+def manifest_version(version: str) -> str:
+    """The version as Pluraprint's manifests write it (SemVer): ``0.2.0.dev0`` is ``0.2.0-dev0``."""
+    match = _PEP440.match(version)
+    if match is None:
+        raise SystemExit(f"{version!r} is not a version Pluraprint's manifests accept")
+    release, pre = match.groups()
+    return f"{release}-{pre}" if pre else release
 
 
 def build() -> Path:
@@ -67,8 +92,16 @@ def main() -> int:
     verify(wheel)
     installed = DIST / INSTALL_NAME
     shutil.copyfile(wheel, installed)
-    digest = hashlib.sha256(installed.read_bytes()).hexdigest()
+    data = installed.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
     (DIST / f"{INSTALL_NAME}.sha256").write_text(f"{digest}  {INSTALL_NAME}\n", encoding="utf-8")
+    descriptor = {
+        "version": manifest_version(__version__),
+        "orcaVersions": sorted(QUALIFIED_ORCA_VERSIONS),
+        "sha256": digest,
+        "byteSize": len(data),
+    }
+    (DIST / DESCRIPTOR_NAME).write_text(json.dumps(descriptor, indent=2) + "\n", encoding="utf-8")
     print(f"{wheel.name}\n{installed.relative_to(ROOT)}  sha256 {digest}", file=sys.stdout)
     return 0
 
