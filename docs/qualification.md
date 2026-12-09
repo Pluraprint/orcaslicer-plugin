@@ -14,7 +14,7 @@ version.
       hidden (its page keeps running).
 - [ ] **Pluraprint** in Orca's plugin menu shows the panel as a one-row bar docked under the 3D
       view, without a flash of it at start when hidden. After a restart it is shown again.
-- [ ] The bar shows the person (or **Identify yourself**), the printer, process and filament chips
+- [ ] The bar shows the person (or **Not identified**), the printer, process and filament chips
       with swatches, one line of what matters most and **Send to Pluraprint**, at 1 080p and at a
       narrow window width; a send shows its progress in the button, then the result line with
       **Done**.
@@ -84,8 +84,8 @@ version.
 
 ## Sending
 
-- [ ] **Send to Pluraprint** stays disabled with the right reason for: nobody identified, empty
-      plate, a non-Pluraprint preset, no printer that fits.
+- [ ] **Send to Pluraprint** stays disabled with the right reason for: empty plate, a
+      non-Pluraprint preset, no printer that fits. Nobody identified doesn't disable it.
 - [ ] Sending a two-plate project with unsaved edits uploads with progress, then shows the job,
       print time, material and cost (when the server gives one); the job holds both plates and
       the edits.
@@ -126,9 +126,15 @@ With `"use_printer_agents": true` in `OrcaSlicer.conf`:
       its job passes `verify_job`; the panel stays as it was, the project is exported, Orca's job
       shows upload progress and succeeds, and the job window opens with the job. The job holds
       every plate and unsaved edits, not Orca's sliced file.
-- [ ] **Print** with nobody identified: a notification asks to identify in Pluraprint Desktop,
-      Desktop comes forward with its identification, and once someone identifies the print goes
-      ahead. Nobody identifying within three minutes fails Orca's job with a sentence.
+- [ ] **Print** with nobody identified, at a station that lets anyone upload and slice: the job
+      is sent with no person and its window opens, where the person identifies to prepare it.
+- [ ] **Print** with nobody identified, at a station that wants people identified: a notification
+      asks to identify in Pluraprint Desktop, Desktop comes to the front with its identification
+      (beside a person's own OrcaSlicer too), and once someone identifies the print goes ahead and
+      OrcaSlicer comes back to the front. Nobody identifying within three minutes fails Orca's
+      job with a sentence. The next Print asks before exporting.
+- [ ] The Device (Web) tab of a Pluraprint printer shows the station's pages once the Pluraprint
+      tab or a job window has opened, and how to sign in before.
 - [ ] **Send** (send to printer storage) does the same.
 - [ ] With an empty plate or a non-Pluraprint filament, Orca's job fails and a notification gives
       the panel's reason with **Show Pluraprint**; nothing is uploaded.

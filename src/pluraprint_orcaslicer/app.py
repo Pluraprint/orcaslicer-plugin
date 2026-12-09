@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import secrets
 import threading
 import time
@@ -34,7 +35,7 @@ from typing import Any, Final, cast
 from pluraprint_orcaslicer import declaration as declarations
 from pluraprint_orcaslicer import origins
 from pluraprint_orcaslicer.__about__ import __version__
-from pluraprint_orcaslicer.agent import Handoff
+from pluraprint_orcaslicer.agent import IDENTIFY_SECONDS, NOT_IDENTIFIED, Handoff
 from pluraprint_orcaslicer.api import ServerClient, describe
 from pluraprint_orcaslicer.bundle import BundleStore, render
 from pluraprint_orcaslicer.channel import ChannelClient
@@ -47,6 +48,7 @@ from pluraprint_orcaslicer.contracts import (
     ProjectDeclaration,
     ProjectStatus,
 )
+from pluraprint_orcaslicer.desktop_link import identify_link
 from pluraprint_orcaslicer.host import Host, Panel, Window
 from pluraprint_orcaslicer.http import HttpClient, HttpError, NetworkError
 from pluraprint_orcaslicer.launch import Launch, LaunchError, launch_path, read_launch
@@ -84,6 +86,7 @@ _SHOW_PANEL: Final = "Show Pluraprint"
 #: The panel's visibility, in the plugin's storage folder.
 _PANEL_FILE: Final = "panel.json"
 _ALREADY_SENDING: Final = "Pluraprint is already sending a project. Try again when it's done."
+_IDENTIFY: Final = "Identify yourself in Pluraprint Desktop to send this print."
 _CLEARED: Final = "The kiosk was reset, so the project wasn't sent."
 
 
@@ -255,6 +258,7 @@ class App:
             case "clearPerson":
                 self._worker.submit(self._clear_person)
             case "dismiss":
+                self._cancel_waiting()
                 self._update(send=SendState())
             case "retrySync":
                 self._schedule_sync(0)
@@ -390,16 +394,24 @@ class App:
             if handoff is None or handoff.state.phase not in ("waiting", "identifying"):
                 return
             self._handoff = None
+        if self._state.send.phase == "identifying":
+            self._update(send=SendState())  # The panel's waiting send goes ahead.
         self.send(handoff)
+
+    def _cancel_waiting(self) -> None:
+        """The panel's send waiting for someone to identify is dismissed."""
+        if self._state.send.phase != "identifying":
+            return
+        with self._lock:
+            handoff, self._handoff = self._handoff, None
+        if handoff is not None:
+            handoff.cancel()
 
     def send(self, handoff: Handoff | None = None) -> None:
         """Export the project and hand it to the worker. UI thread only."""
         self.refresh_selection()
         state = self._state
         found = blockers(state)
-        if handoff is not None and [blocker.code for blocker in found] == ["not_identified"]:
-            self._await_person(handoff)
-            return
         if found or self._storage is None:
             self._render()
             if handoff is not None:
@@ -408,9 +420,13 @@ class App:
         session = cast("ChannelSession", state.session)
         person = session["person"]
         manifest = state.manifest
-        if person is None or manifest is None or state.orca_version is None:
+        if manifest is None or state.orca_version is None:
             if handoff is not None:
                 self._refuse(handoff, _refusal([]))
+            return
+        if person is None and state.identify_to_send:
+            # This station sends only for people who identify: ask before exporting.
+            self._await_person(handoff)
             return
         if handoff is not None and not handoff.update("exporting"):
             return  # Orca cancelled it.
@@ -446,26 +462,58 @@ class App:
             )
         )
 
-    def _await_person(self, handoff: Handoff) -> None:
-        """Print or Send with nobody identified: ask Desktop to identify someone, and send once
-        the session names them (``apply_session``). The agent ends the hand-off if nobody does.
+    def _await_person(self, handoff: Handoff | None) -> None:
+        """A send this station takes only from someone identified, with nobody identified: ask
+        Desktop to identify someone, and send once the session names them (``apply_session``).
+
+        ``handoff`` is Orca's Print or Send, which Orca's job shows and the agent ends if nobody
+        identifies in time. A send from the panel waits the same way, shown in the panel.
         """
-        if not handoff.update("identifying"):
+        panel = handoff is None
+        waiting = handoff or Handoff()
+        if not waiting.update("identifying"):
             return  # Orca cancelled it.
         with self._lock:
-            self._handoff = handoff
-        channel = self._channel
+            previous, self._handoff = self._handoff, waiting
+        if previous is not None and previous is not waiting:
+            previous.update("failed", message=_ALREADY_SENDING)
+        self._update(send=SendState("identifying") if panel else SendState())
+        if panel:
+            self._worker.submit_later(IDENTIFY_SECONDS, lambda: self._expire(waiting))
+        self._worker.submit(self._ask_to_identify)
 
-        def ask() -> None:
-            self._host.notify("info", "Identify yourself in Pluraprint Desktop to send this print.")
-            if channel is None:
+    def _ask_to_identify(self) -> None:
+        """Bring Desktop's identification forward. Worker thread.
+
+        Beside a person's own OrcaSlicer, Desktop can't come to the front by itself, so the
+        plugin opens its ``identify`` link from OrcaSlicer, which is in front; Desktop gives
+        OrcaSlicer the screen back afterwards. A kiosk's Desktop is asked over the channel.
+        """
+        self._host.notify("info", _IDENTIFY)
+        launch = self._state.launch
+        if launch is not None and launch.mode == "connected":
+            if self._host.open_link(identify_link(launch.origin, os.getpid())):
                 return
-            try:
-                channel.request_person()
-            except (NetworkError, HttpError):
-                _log.warning("channel.request_person_failed")
+            _log.warning("desktop.identify_link_failed")
+        channel = self._channel
+        if channel is None:
+            return
+        try:
+            channel.request_person()
+        except (NetworkError, HttpError):
+            _log.warning("channel.request_person_failed")
 
-        self._worker.submit(ask)
+    def _expire(self, handoff: Handoff) -> None:
+        """A panel send nobody identified for in time ends. Worker thread."""
+        if handoff.state.phase != "identifying" or not handoff.update(
+            "failed", message=NOT_IDENTIFIED
+        ):
+            return
+        with self._lock:
+            if self._handoff is handoff:
+                self._handoff = None
+        if self._state.send.phase == "identifying":
+            self._update(send=SendState("failed", message=NOT_IDENTIFIED))
 
     def _refuse(self, handoff: Handoff, sentence: str) -> None:
         """Orca's Print or Send can't go ahead: end its job and say why."""
@@ -549,6 +597,12 @@ class App:
             self._update(send=SendState())
             return
         except HttpError as error:
+            if error.code == "identification_required" and "person" not in declaration:
+                # The station sends only for people who identify. Remember it, ask, and send
+                # again once someone has.
+                self._update(identify_to_send=True)
+                self._await_person(handoff)
+                return
             if (error.code == "busy" or error.status == 429) and attempt < BUSY_ATTEMPTS:
                 retrying = True
                 self._update(send=_BUSY_WAITING)
@@ -577,6 +631,8 @@ class App:
         # Orca's job ends here; the panel follows the slicing.
         if handoff is not None:
             handoff.update("sent")
+        if "person" not in declaration and self._state.identify_to_send:
+            self._update(identify_to_send=False)  # The station's template changed.
         self._follow(status, deadline=self._clock() + FOLLOW_SECONDS)
 
     def _fail_send(self, message: str, handoff: Handoff | None) -> None:

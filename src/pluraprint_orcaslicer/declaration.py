@@ -124,7 +124,7 @@ def declaration(
     *,
     selection: Selection,
     manifest: Manifest,
-    person: ChannelPerson,
+    person: ChannelPerson | None,
     orca_version: str,
     project_sha256: str,
     edited_from_job_id: int | None = None,
@@ -134,7 +134,7 @@ def declaration(
     if refused:
         raise DeclarationError(refused[0].message)
     request = matching_request(selection, manifest)
-    return {
+    result: ProjectDeclaration = {
         "protocol": PROTOCOL,
         "plugin": {"version": __version__},
         "orca": {"version": orca_version},
@@ -145,10 +145,17 @@ def declaration(
         "filaments": request["filaments"],
         "tweaks": tweaks(selection, manifest),
         "plates": None if selection.plates is None else sorted(set(selection.plates)),
-        "person": {"userId": person["userId"], "stationGrants": dict(person["stationGrants"])},
         "requestId": request_id,
         "editedFromJobId": edited_from_job_id,
     }
+    # Nobody identified: the station decides whether anyone may send (``identification_required``
+    # when it doesn't), and the job is then prepared at the station.
+    if person is not None:
+        result["person"] = {
+            "userId": person["userId"],
+            "stationGrants": dict(person["stationGrants"]),
+        }
+    return result
 
 
 def tweaks(selection: Selection, manifest: Manifest) -> list[Tweak]:

@@ -115,7 +115,7 @@ def test_ready_to_send(ready: State) -> None:
         "station": "Kiosk 2",
         "site": "Main Library",
     }
-    assert shown["person"] == {"identified": True, "name": "Ada Lovelace"}
+    assert shown["person"] == {"identified": True, "name": "Ada Lovelace", "required": False}
     assert shown["send"] == {
         "enabled": True,
         "label": "Send to Pluraprint",
@@ -156,14 +156,15 @@ def test_blockers_are_ordered(ready: State, session_doc: ChannelSession) -> None
         "empty_plate",
         "limit_exceeded",
         "no_printer",
-        "not_identified",
         "sending",
     ]
     assert view(state)["notice"] == {
         "tone": "warning",
         "text": "Can't reach Pluraprint Desktop. Is it running?",
     }
-    assert view(state)["person"] == {"identified": False, "name": None}
+    # Nobody identified doesn't stop a send: the station decides (``identify_to_send``).
+    assert view(state)["person"] == {"identified": False, "name": None, "required": False}
+    assert view(replace(state, identify_to_send=True))["person"]["required"] is True
 
 
 def test_changes_the_server_refuses_block_the_send(ready: State) -> None:

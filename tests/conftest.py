@@ -225,6 +225,9 @@ class FakeHost:
         self.panel: FakePanel | None = None
         self.windows: list[FakeWindow] = []
         self.window_error: Exception | None = None
+        #: Links opened through the system, and whether opening them works.
+        self.opened_links: list[str] = []
+        self.links_open = True
 
     def storage_dir(self) -> Path:
         return self.root / "storage"
@@ -270,6 +273,10 @@ class FakeHost:
         window = FakeWindow(html, title, on_message, on_close)
         self.windows.append(window)
         return window
+
+    def open_link(self, url: str) -> bool:
+        self.opened_links.append(url)
+        return self.links_open
 
     @property
     def open_windows(self) -> list[FakeWindow]:

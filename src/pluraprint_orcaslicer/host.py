@@ -107,3 +107,7 @@ class Host(Protocol):
         notification.
         """
         ...
+
+    def open_link(self, url: str) -> bool:
+        """Open ``url`` with the application that handles its scheme. False when it couldn't."""
+        ...

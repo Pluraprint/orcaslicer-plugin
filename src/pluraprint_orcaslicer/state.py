@@ -21,7 +21,7 @@ from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import EMPTY_SELECTION, Selection
 
 Tone = Literal["ok", "warning", "critical", "neutral", "info"]
-SendPhase = Literal["idle", "exporting", "uploading", "slicing", "ready", "failed"]
+SendPhase = Literal["idle", "identifying", "exporting", "uploading", "slicing", "ready", "failed"]
 SyncStatus = Literal["waiting", "syncing", "synced", "failed"]
 
 
@@ -35,7 +35,7 @@ class SendState:
 
     @property
     def busy(self) -> bool:
-        return self.phase in ("exporting", "uploading", "slicing")
+        return self.phase in ("identifying", "exporting", "uploading", "slicing")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +63,10 @@ class State:
     station_tab: bool = False
     #: Whether the sent job's window is open, which is where it is finished then.
     job_window: bool = False
+    #: The station sends only for people who identify: the server said so
+    #: (``identification_required``). Otherwise nobody need identify to send, and the job is
+    #: prepared at the station.
+    identify_to_send: bool = False
 
     @property
     def connected(self) -> bool:
@@ -124,8 +128,6 @@ def blockers(state: State) -> list[Blocker]:
         Blocker(refusal.code, refusal.message)
         for refusal in refusals(state.selection, state.manifest)
     )
-    if state.session.get("person") is None:
-        found.append(Blocker("not_identified", "Identify yourself to Pluraprint to send."))
     if state.send.busy:
         found.append(Blocker("sending", "Sending…"))
     return found
@@ -209,6 +211,8 @@ def _busy_text(send: SendState) -> str:
         return "Pluraprint is slicing the project…"
     if send.phase == "uploading":
         return "Uploading…"
+    if send.phase == "identifying":
+        return "Identify in Pluraprint Desktop. The project sends once you have."
     return "Preparing the project…"
 
 
@@ -217,8 +221,8 @@ def _person(state: State) -> dict[str, Any] | None:
         return None
     person = state.session.get("person")
     if person is None:
-        return {"identified": False, "name": None}
-    return {"identified": True, "name": person["displayName"]}
+        return {"identified": False, "name": None, "required": state.identify_to_send}
+    return {"identified": True, "name": person["displayName"], "required": state.identify_to_send}
 
 
 def _job(state: State) -> dict[str, Any]:
@@ -302,6 +306,7 @@ def _send(state: State, found: list[Blocker]) -> dict[str, Any]:
     send = state.send
     labels: dict[SendPhase, str] = {
         "idle": "Send to Pluraprint",
+        "identifying": "Waiting for you to identify…",
         "exporting": "Preparing project…",
         "uploading": "Uploading…",
         "slicing": "Slicing…",

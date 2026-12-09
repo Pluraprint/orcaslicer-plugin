@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -321,7 +322,7 @@ def test_session_identifies_the_station_and_person(harness: Harness) -> None:
         "station": "Kiosk 2",
         "site": "Main Library",
     }
-    assert state["person"] == {"identified": True, "name": "Ada Lovelace"}
+    assert state["person"] == {"identified": True, "name": "Ada Lovelace", "required": False}
     assert state["notice"] == {"tone": "info", "text": "Loading your printers and materials…"}
     (report,) = harness.channel.reports
     assert schema_errors("ChannelReport", report) == []
@@ -583,7 +584,7 @@ def test_send_exports_uploads_and_follows_to_ready(
     (uploaded, declaration) = server.uploaded[0]
     assert schema_errors("ProjectDeclaration", declaration) == []
     assert declaration["projectSha256"] == hashlib.sha256(uploaded).hexdigest()
-    assert declaration["person"]["userId"] == "3f1c2a8e-5b7d-4e2f-9a61-0c8d4b2e7f19"
+    assert declaration.get("person", {}).get("userId") == "3f1c2a8e-5b7d-4e2f-9a61-0c8d4b2e7f19"
     assert declaration["editedFromJobId"] is None
     assert connected.outbox == []
     progress = [m["send"]["progress"] for m in connected.panel.messages if m["type"] == "state"]
@@ -618,13 +619,92 @@ def test_send_declares_the_job_being_edited(connected: Harness) -> None:
 
 
 def test_send_is_refused_while_blocked(connected: Harness) -> None:
-    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.host.selection = replace(connected.host.selection, has_objects=False)
 
     connected.message("send")
 
     assert connected.host.exported == []
     assert connected.app.state.send.phase == "idle"
-    assert [b["code"] for b in connected.panel.last_state["blockers"]] == ["not_identified"]
+    assert [b["code"] for b in connected.panel.last_state["blockers"]] == ["empty_plate"]
+
+
+def test_send_with_nobody_identified_leaves_the_person_out(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(status("received"))
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert len(connected.server.uploaded) == 1
+    assert "person" not in connected.server.uploaded[0][1]
+    assert connected.channel.requested == 0
+    assert connected.host.opened_links == []
+
+
+def identification_required() -> HttpError:
+    return HttpError(
+        403,
+        "identification_required",
+        "This station sends only for people who identify. Identify, then send again.",
+    )
+
+
+def test_a_station_that_wants_people_identified_asks_then_sends(connected: Harness) -> None:
+    person = connected.channel.current["person"]
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(identification_required())
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.app.state.identify_to_send
+    assert connected.app.state.send.phase == "identifying"
+    assert connected.panel.last_state["person"]["required"] is True
+    assert connected.channel.requested == 1  # A kiosk's Desktop is asked over the channel.
+    assert connected.outbox == []
+
+    # Desktop identifies someone: the panel's page brings the send back to the UI thread.
+    connected.server.uploads.append(status("received"))
+    connected.app.apply_session(changed(connected.channel.current, person=person))
+    assert connected.panel.messages[-1] == {"type": "handoff"}
+    connected.message("handoff")
+    connected.worker.run()
+
+    assert len(connected.host.exported) == 2
+    assert person is not None
+    sent = connected.server.uploaded[-1][1].get("person")
+    assert sent is not None
+    assert sent["userId"] == person["userId"]
+
+
+def test_once_asked_the_next_send_identifies_first(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(identification_required())
+    connected.message("send")
+    connected.worker.run()
+    connected.message("dismiss")
+
+    assert connected.app.state.send == SendState()
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.app.state.send.phase == "identifying"
+    assert len(connected.host.exported) == 1  # Only the first send was exported.
+
+
+def test_a_panel_send_nobody_identifies_for_ends(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(identification_required())
+    connected.message("send")
+    connected.worker.run()
+
+    connected.worker.run_later()
+
+    assert connected.app.state.send.phase == "failed"
+    assert connected.app.state.send.message == (
+        "Nobody identified in Pluraprint Desktop. Identify yourself, then print again."
+    )
 
 
 def test_a_failed_export_is_shown(connected: Harness) -> None:
@@ -1118,9 +1198,24 @@ def test_orca_print_is_refused_with_the_reason(connected: Harness) -> None:
     assert connected.host.links[reason][0] == "Show Pluraprint"
 
 
-def test_orca_print_without_a_person_asks_desktop_and_waits(connected: Harness) -> None:
+def test_orca_print_with_nobody_identified_sends(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(status("received"))
+    handoff = Handoff()
+
+    connected.app.hand_off(handoff, lambda task: task())
+    connected.worker.run()
+
+    assert handoff.state.phase == "sent"
+    assert "person" not in connected.server.uploaded[0][1]
+
+
+def test_orca_print_asks_desktop_when_the_station_wants_people_identified(
+    connected: Harness,
+) -> None:
     person = connected.channel.current["person"]
     connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(identification_required())
     handoff, queued = Handoff(), list[Callable[[], None]]()
 
     connected.app.hand_off(handoff, queued.append)
@@ -1128,11 +1223,11 @@ def test_orca_print_without_a_person_asks_desktop_and_waits(connected: Harness) 
     connected.worker.run()
 
     assert handoff.state.phase == "identifying"
+    assert connected.app.state.send == SendState()  # Orca's job shows it, not the panel.
     assert connected.channel.requested == 1
     assert connected.host.notifications == [
         ("info", "Identify yourself in Pluraprint Desktop to send this print.")
     ]
-    assert connected.host.exported == []
 
     # Desktop identifies someone: the print goes ahead on Orca's UI thread.
     connected.server.uploads.append(status("received"))
@@ -1140,7 +1235,39 @@ def test_orca_print_without_a_person_asks_desktop_and_waits(connected: Harness) 
     queued.pop()()
 
     assert handoff.state.phase == "exporting"
-    assert len(connected.host.exported) == 1
+    assert len(connected.host.exported) == 2
+
+
+def test_beside_a_persons_own_orca_the_identify_link_brings_desktop_forward(
+    host: FakeHost,
+    launch_doc: dict[str, Any],
+    session_doc: ChannelSession,
+    bundle_doc: Bundle,
+) -> None:
+    launch_doc = {**launch_doc, "mode": "connected"}
+    storage = host.storage_dir()
+    storage.mkdir(parents=True)
+    (storage / LAUNCH_FILE).write_text(json.dumps(launch_doc), encoding="utf-8")
+    host.selection = selection()
+    harness = make_harness(host, parse_launch(launch_doc), session_doc, bundle_doc)
+    harness.connect()
+    harness.app.apply_session(changed(harness.channel.current, person=None))
+    harness.server.uploads.append(identification_required())
+
+    harness.message("send")
+    harness.worker.run()
+
+    assert harness.host.opened_links == [
+        f"pluraprint-desktop://identify?server=https%3A%2F%2Fprint.example.edu&pid={os.getpid()}"
+    ]
+    assert harness.channel.requested == 0
+
+    # Without a way to open it, Desktop is asked over the channel instead.
+    harness.host.links_open = False
+    harness.message("dismiss")
+    harness.message("send")
+    harness.worker.run()
+    assert harness.channel.requested == 1
 
 
 def test_orca_print_is_refused_while_sending(connected: Harness) -> None:

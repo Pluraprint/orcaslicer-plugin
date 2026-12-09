@@ -20,6 +20,9 @@ Every call into Orca's plugin API lives here. Threading rules (from Orca's bindi
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from collections.abc import Callable, Collection
 from pathlib import Path, PurePath
 from typing import Any
@@ -192,6 +195,20 @@ class OrcaHost:
             return True  # Close the notification.
 
         orca.host.ui.push_notification(getattr(levels, _LEVELS[level]), text, link, clicked)
+
+    def open_link(self, url: str) -> bool:
+        """Open ``url`` through the system, so its application comes to the front: OrcaSlicer is
+        in front and asks for it, which the system honours and a background app can't do."""
+        try:
+            if sys.platform == "darwin":
+                subprocess.run(["/usr/bin/open", url], check=True, timeout=10)  # noqa: S603
+            elif sys.platform == "win32":
+                os.startfile(url)  # type: ignore[attr-defined]  # noqa: S606
+            else:
+                subprocess.run(["xdg-open", url], check=True, timeout=10)  # noqa: S603, S607
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return True
 
     def _data_dir(self) -> Path:
         """Orca's data directory: the parent of ``orca_plugins``, where the plugin is installed."""

@@ -207,9 +207,16 @@ The agent (`agent.py`, bound in `plugin.py`) turns them into **Send to Pluraprin
   on the UI thread through Orca's queue for it (`set_queue_on_main_fn`, else a round trip through
   the page), and uploads it as **Send to Pluraprint** does, reporting progress to Orca's job. The
   job succeeds once the server has the project; the panel follows the slicing.
-- **Identifying.** If nobody has identified, the app asks Desktop to bring its identification
-  forward (`POST /v1/person/request`), a notification says so, and the hand-off waits, for up to
-  three minutes, until the session names someone; then it sends.
+- **Identifying.** Nobody need identify to send where the station lets anyone upload and have
+  the server slice: the declaration leaves `person` out and the job is prepared at the station,
+  where the person identifies. Where the station wants people identified, the server answers
+  `identification_required`; the app remembers it (`identify_to_send`), a notification asks, and
+  the send waits, for up to three minutes, until the session names someone; then it sends again.
+  Beside a person's own OrcaSlicer the app opens Desktop's
+  `pluraprint-desktop://identify?server=…&pid=…` link: OrcaSlicer is in front, so the system
+  brings Desktop forward, which Desktop can't do by itself, and Desktop gives OrcaSlicer the screen
+  back afterwards. A kiosk's Desktop is asked over the channel (`POST /v1/person/request`), as is
+  any Desktop the link couldn't be opened for. A send from the panel waits the same way.
 - **Refusals and cancelling.** If **Send to Pluraprint** would be disabled for another reason,
   the job fails and a notification gives the panel's reason with **Show Pluraprint**. Cancelling
   Orca's job stops the upload.
