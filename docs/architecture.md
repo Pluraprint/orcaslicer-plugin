@@ -127,11 +127,21 @@ Orca reloads it the spent launcher stays put instead of asking again.
 
 Orca 2.5.3 has no API to bring a tab to the front, so a send would otherwise finish out of
 sight. When a send reaches `ready` with a job, the worker opens a modeless window
-(`orca.host.ui.create_window`, 900 × 700, titled "Pluraprint · Job #1042") on the job's station
-page. The launcher asks to sign in only once it has loaded, since Orca can drop a post made
-before then. There is one job window: the next job closes it and opens a new one, in front and
-with its own title, and the panel's result card points to it while it is open. If Orca can't
-open a window, a notification names the job instead.
+(`orca.host.ui.create_window`, 900 × 700, titled "Pluraprint · Job #1042") on that job's
+Prepare alone: the target carries `window: true`, and the server sends it to the job's own
+page (`/station/job/1042`) without the station's navigation. The launcher asks to sign in only
+once it has loaded, since Orca can drop a post made before then. There is one job window: the
+next job closes it and opens a new one, in front and with its own title, and the panel's result
+card points to it while it is open. If Orca can't open a window, a notification names the job
+instead.
+
+When the job leaves Prepare, the page posts `pluraprint.station.done` with the job and an
+outcome (`queued`, or `closed` for a job rejected, cancelled or not shown there). The plugin
+closes the window from the worker and, for `queued`, notifies that the job is in the queue. The
+message carries no nonce, since station pages never had one; the view honors it only for its
+own job, once, so a page can do no more than close the window it is in. A Desktop from before
+job windows refuses `window` with `invalid_request`, and the plugin asks again for the job's
+page over the station.
 
 The tab also opens the job, and the plugin steers its station pages with two broadcasts they
 handle through `window.orca.onMessage`: open a job and reset. Desktop's idle reset sends the

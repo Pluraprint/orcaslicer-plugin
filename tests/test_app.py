@@ -1547,7 +1547,7 @@ def test_a_sent_job_opens_its_window_signed_in_to_the_job(
     window.on_message({"type": "ready", "nonce": window.nonce})
     connected.worker.run()
 
-    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042}]
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042, "window": True}]
     assert window.messages[-1] == {"type": "navigate", "nonce": window.nonce, "url": SIGN_IN}
     result = connected.panel.last_state["send"]["result"]
     assert result["hint"] == "Finish it in its window: owner, colors and approval."
@@ -1575,7 +1575,7 @@ def test_the_window_keeps_the_launcher_safeguards(
     window.on_message({"type": "ready", "nonce": window.nonce})
     connected.worker.run()
 
-    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042}]
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042, "window": True}]
     assert window.nonce != tab_nonce
     assert [m["type"] for m in tab.messages if m["type"] == "navigate"] == []
 
@@ -1614,8 +1614,71 @@ def test_a_second_send_replaces_the_window(connected: Harness, ready_status: Pro
     second.on_message({"type": "ready", "nonce": second.nonce})
     connected.worker.run()
 
-    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1043}]
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1043, "window": True}]
     assert connected.app.state.job_window
+
+
+def test_the_window_closes_when_its_job_is_queued(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+
+    window.on_message({"type": "pluraprint.station.done", "jobId": 1042, "outcome": "queued"})
+    connected.worker.run()
+
+    assert connected.host.open_windows == []
+    assert not connected.app.state.job_window
+    assert ("info", "Job #1042 is in the Pluraprint queue.") in connected.host.notifications
+
+
+def test_a_rejected_job_closes_its_window_quietly(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+
+    window.on_message({"type": "pluraprint.station.done", "jobId": 1042, "outcome": "closed"})
+    connected.worker.run()
+
+    assert connected.host.open_windows == []
+    assert connected.host.notifications == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"type": "pluraprint.station.done", "jobId": 7, "outcome": "queued"},
+        {"type": "pluraprint.station.done", "jobId": 1042, "outcome": "printed"},
+        {"type": "pluraprint.station.done", "jobId": "1042", "outcome": "queued"},
+        {"type": "pluraprint.station.done"},
+    ],
+)
+def test_the_window_stays_for_another_jobs_done(
+    connected: Harness, ready_status: ProjectStatus, message: dict[str, object]
+) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+
+    window.on_message(message)
+    connected.worker.run()
+
+    assert connected.host.open_windows == [window]
+
+
+def test_a_replaced_windows_done_leaves_the_new_window(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    sent(connected, ready_status)
+    first = connected.host.windows[0]
+    connected.message("dismiss")
+    sent(connected, with_job(ready_status, 1043))
+    second = connected.host.windows[-1]
+
+    first.on_message({"type": "pluraprint.station.done", "jobId": 1042, "outcome": "queued"})
+    connected.worker.run()
+
+    assert connected.host.open_windows == [second]
 
 
 def test_closing_the_window_forgets_it(connected: Harness, ready_status: ProjectStatus) -> None:

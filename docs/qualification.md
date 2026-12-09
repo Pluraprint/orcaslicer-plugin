@@ -46,9 +46,13 @@ version.
 ## Job window
 
 - [ ] After **Send to Pluraprint** reaches its job, a window titled "Pluraprint · Job #…" opens
-      in front of Orca, centered on it, shows the launcher briefly, then the job's station page
-      signed in as the station. The result card says to finish it in its window. No "Sent to
-      Pluraprint as job" notification appears.
+      in front of Orca, centered on it, shows the launcher briefly, then the job's Prepare alone
+      (no station tabs) signed in as the station. The result card says to finish it in its
+      window. No "Sent to Pluraprint as job" notification appears.
+- [ ] Buttons, selects and list rows in the window and the tab are not filled with Orca's teal;
+      only the primary action is.
+- [ ] Queueing or approving the job closes the window, and a notification says the job is in the
+      queue. Rejecting or cancelling it closes the window without one.
 - [ ] The same happens after **Print** and **Send** through the printer agent.
 - [ ] Links in the window's station pages load in the window and stay on the instance's origin;
       note what a link that opens a new window (`target="_blank"`) does.

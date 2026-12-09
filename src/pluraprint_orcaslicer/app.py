@@ -55,7 +55,7 @@ from pluraprint_orcaslicer.launch import Launch, LaunchError, launch_path, read_
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import SELECTION_KEYS, Selection
 from pluraprint_orcaslicer.state import Blocker, SendState, State, SyncState, blockers, view
-from pluraprint_orcaslicer.tab import Connection, StationHandle, StationView
+from pluraprint_orcaslicer.tab import Connection, DoneOutcome, StationHandle, StationView
 from pluraprint_orcaslicer.tls import create_ssl_context
 from pluraprint_orcaslicer.ui import panel_html
 from pluraprint_orcaslicer.worker import Worker
@@ -707,9 +707,13 @@ class App:
         worker calls this; it is a plugin thread, so Orca files the window under the plugin
         (see ``Host.open_window``). False when Orca couldn't open one.
         """
-        view = StationView(self._worker.submit)
+        view = StationView(
+            self._worker.submit,
+            on_done=lambda outcome: self._job_window_done(view, job_id, outcome),
+        )
         view.set_connection(self._tab_connection(self._state))
-        view.open({"kind": "job", "jobId": job_id})  # No launcher yet: only sets the target.
+        # The job's Prepare alone. No launcher yet: this only sets the target.
+        view.open({"kind": "job", "jobId": job_id, "window": True})
         html = view.html()
         self._close_job_window()
         try:
@@ -727,6 +731,21 @@ class App:
             self._window = (view, window)
         self._update(job_window=True)
         return True
+
+    def _job_window_done(self, view: StationView, job_id: int, outcome: DoneOutcome) -> None:
+        """Orca's UI thread: the window's job left Prepare, so the window closes. The worker
+        closes it, outside the window's own message handler."""
+
+        def close() -> None:
+            with self._lock:
+                current = self._window
+            if current is None or current[0] is not view:
+                return
+            self._close_job_window()
+            if outcome == "queued":
+                self._host.notify("info", f"Job #{job_id} is in the Pluraprint queue.")
+
+        self._worker.submit(close)
 
     def _close_job_window(self) -> None:
         with self._lock:

@@ -99,6 +99,7 @@ class StationHome(TypedDict):
 class StationJob(TypedDict):
     kind: Literal["job"]
     jobId: int
+    window: NotRequired[bool]
 
 
 class StationPageRequest(TypedDict):
@@ -120,6 +121,12 @@ class TabReset(TypedDict):
 
 
 type TabMessage = TabOpen | TabReset
+
+
+class PageMessage(TypedDict):
+    type: Literal["pluraprint.station.done"]
+    jobId: int
+    outcome: Literal["queued", "closed"]
 
 
 class BundleQuery(TypedDict):
