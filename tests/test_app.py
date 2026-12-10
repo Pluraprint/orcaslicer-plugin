@@ -47,6 +47,7 @@ from tests.conftest import (
     FakePanel,
     ManualWorker,
     full,
+    in_use,
     schema_errors,
     selection,
 )
@@ -799,17 +800,15 @@ def test_orca_cancels_while_the_server_is_busy(connected: Harness) -> None:
     ("edits", "code"),
     [
         ({"machine_edits": PresetEdits("m", (("nozzle_diameter", "0.6"),))}, "printer_changed"),
-        (
-            {"process_edits": PresetEdits("p", (("filename_format", "{input_filename}"),))},
-            "process_setting_refused",
-        ),
+        ({"process": {"filename_format": "{input_filename}"}}, "process_setting_refused"),
         ({"plates": (1, 3)}, "plates_refused"),
     ],
 )
 def test_send_is_refused_for_changes_the_server_refuses(
     connected: Harness, edits: dict[str, Any], code: str
 ) -> None:
-    connected.host.selection = replace(selection(), **edits)
+    process = edits.pop("process", None)
+    connected.host.selection = in_use(replace(selection(), **edits), process=process)
 
     connected.message("send")
 

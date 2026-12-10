@@ -7,11 +7,11 @@ every call into Orca's API in one place, where its threading rules are documente
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from pluraprint_orcaslicer.selection import Selection
+from pluraprint_orcaslicer.selection import PresetKey, Selection, Settings
 
 MessageHandler = Callable[[Any], None]
 NotificationLevel = Literal["info", "warning", "error"]
@@ -54,6 +54,10 @@ class Host(Protocol):
 
     def read_selection(self, keys: Collection[str]) -> Selection:
         """The selection, with the resolved values of ``keys``. UI thread only."""
+        ...
+
+    def read_presets(self, keys: Collection[PresetKey]) -> Mapping[PresetKey, Settings]:
+        """Every setting of each named preset Orca has. UI thread only."""
         ...
 
     def export_project(self, path: Path) -> None:

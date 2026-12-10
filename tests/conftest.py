@@ -20,7 +20,7 @@ from pluraprint_orcaslicer.host import MessageHandler, NotificationLevel
 from pluraprint_orcaslicer.http import HttpClient, Multipart, ProgressCallback, Response
 from pluraprint_orcaslicer.launch import Launch, parse_launch
 from pluraprint_orcaslicer.manifest import Kind, Manifest, PresetInfo
-from pluraprint_orcaslicer.selection import Selection
+from pluraprint_orcaslicer.selection import PresetKey, SelectedPreset, Selection, Settings
 from pluraprint_orcaslicer.worker import Task, Worker
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,6 +77,35 @@ READY_CONFIG: Mapping[str, str] = {
 def selection(**overrides: str) -> Selection:
     """A selection on a plate with a model, from ``READY_CONFIG`` with ``overrides``."""
     return Selection(config={**READY_CONFIG, **overrides}, has_objects=True)
+
+
+#: What the Pluraprint process and filaments of ``READY_CONFIG`` set, for comparing.
+BASE_PROCESS: Mapping[str, str] = {"layer_height": "0.2", "post_process": ""}
+BASE_FILAMENT: Mapping[str, str] = {"nozzle_temperature": "220"}
+
+
+def in_use(
+    chosen: Selection | None = None,
+    *,
+    process: Mapping[str, str] | None = None,
+    filaments: Mapping[int, Mapping[str, str]] | None = None,
+) -> Selection:
+    """``chosen`` with its presets as they will slice: the Pluraprint presets it names, with
+    ``process`` and each 1-based slot's ``filaments`` settings changed."""
+    chosen = chosen or selection()
+    process_name = chosen.process or ""
+    baselines: dict[PresetKey, Settings] = {("process", process_name): BASE_PROCESS}
+    baselines.update({("filament", name): BASE_FILAMENT for name in chosen.filaments})
+    changed = filaments or {}
+    return replace(
+        chosen,
+        process_preset=SelectedPreset(process_name, {**BASE_PROCESS, **(process or {})}),
+        filament_presets=tuple(
+            SelectedPreset(name, {**BASE_FILAMENT, **changed.get(index + 1, {})})
+            for index, name in enumerate(chosen.filaments)
+        ),
+        baselines=baselines,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -203,7 +232,12 @@ class FakeHost:
     def read_selection(self, keys: Collection[str]) -> Selection:
         # Like Orca, return only the settings asked for.
         config = {key: value for key, value in self.selection.config.items() if key in keys}
-        return replace(self.selection, config=config)
+        return replace(self.selection, config=config, baselines={})
+
+    def read_presets(self, keys: Collection[PresetKey]) -> dict[PresetKey, Settings]:
+        # The selection's baselines stand for the presets Orca has.
+        known = self.selection.baselines
+        return {key: known[key] for key in keys if key in known}
 
     def export_project(self, path: Path) -> None:
         if self.export_error is not None:

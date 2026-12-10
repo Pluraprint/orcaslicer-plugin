@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Final, cast
 
 from pluraprint_orcaslicer import declaration as declarations
+from pluraprint_orcaslicer import origins
 from pluraprint_orcaslicer.__about__ import __version__
 from pluraprint_orcaslicer.agent import Handoff
 from pluraprint_orcaslicer.api import ServerClient, describe
@@ -267,6 +268,10 @@ class App:
             keys.update(limit.key for preset in manifest.presets for limit in preset.limits)
         try:
             selection = self._host.read_selection(sorted(keys))
+            if manifest is not None:
+                # The Pluraprint presets in use are compared with, read in the same UI turn.
+                wanted = origins.resolve(selection, manifest).baselines()
+                selection = replace(selection, baselines=dict(self._host.read_presets(wanted)))
         except Exception:  # noqa: BLE001 - keep the last selection.
             _log.warning("selection.unavailable", exc_info=True)
             return

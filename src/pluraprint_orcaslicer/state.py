@@ -120,7 +120,10 @@ def blockers(state: State) -> list[Blocker]:
                 state.matching["message"] or "No printer at this site can take this job now.",
             )
         )
-    found.extend(Blocker(refusal.code, refusal.message) for refusal in refusals(state.selection))
+    found.extend(
+        Blocker(refusal.code, refusal.message)
+        for refusal in refusals(state.selection, state.manifest)
+    )
     if state.session.get("person") is None:
         found.append(Blocker("not_identified", "Identify yourself to Pluraprint to send."))
     if state.send.busy:

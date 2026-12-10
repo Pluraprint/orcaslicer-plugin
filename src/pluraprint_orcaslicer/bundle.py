@@ -22,7 +22,7 @@ import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from pluraprint_orcaslicer.__about__ import __version__
 from pluraprint_orcaslicer.constants import AGENT_ID, BUNDLE_ID, CHECK_CAPABILITY, CHECK_REFERENCE
@@ -34,6 +34,7 @@ from pluraprint_orcaslicer.contracts import (
     SettingLimit,
 )
 from pluraprint_orcaslicer.manifest import Color, Kind, Limit, Manifest, PresetInfo
+from pluraprint_orcaslicer.origins import NOTES_KEY, with_ref_line
 
 _log = logging.getLogger(__name__)
 
@@ -217,6 +218,15 @@ def _preset_json(
     if info.kind == "filament":
         # Only filaments have this key; Orca refuses a process preset that sets it.
         content["compatible_prints"] = []
+    if info.kind != "machine":
+        # A copy a person saves keeps its notes, and this line names the preset it came from,
+        # so the copy can be sent with its changes (``origins``).
+        key = NOTES_KEY[info.kind]
+        given: object = settings.get(key)
+        if isinstance(given, list):  # filament_notes is a list, one per filament.
+            given = cast("list[object]", given)[0] if given else ""
+        notes = with_ref_line(str(given or ""), info.ref)
+        content[key] = [notes] if info.kind == "filament" else notes
     if info.kind == "machine":
         # Orca's Print and Send go through the Pluraprint printer agent when Orca uses printer
         # agents (``use_printer_agents``); otherwise Orca ignores this.

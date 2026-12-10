@@ -29,7 +29,13 @@ import orca  # Exists only inside OrcaSlicer; see stubs/orca.
 from pluraprint_orcaslicer.agent import PrinterAddress
 from pluraprint_orcaslicer.constants import PLUGIN_KEY
 from pluraprint_orcaslicer.host import MessageHandler, NotificationLevel
-from pluraprint_orcaslicer.selection import PresetEdits, Selection
+from pluraprint_orcaslicer.selection import (
+    PresetEdits,
+    PresetKey,
+    SelectedPreset,
+    Selection,
+    Settings,
+)
 
 PANEL_TITLE = "Pluraprint"
 #: The panel opens as a compact bar under the 3D view; the person can dock it at a side or float
@@ -104,11 +110,22 @@ class OrcaHost:
         return Selection(
             config=config,
             machine_edits=_edits(bundle.printers),
-            process_edits=_edits(bundle.prints),
-            filament_edits=_edits(bundle.filaments),
+            process_preset=_in_use(bundle.prints.get_edited_preset()),
+            filament_presets=_filaments_in_use(bundle),
             has_objects=plater.model().object_count() > 0,
             project_dirty=bool(plater.is_project_dirty()),
         )
+
+    def read_presets(self, keys: Collection[PresetKey]) -> dict[PresetKey, Settings]:
+        bundle = orca.host.preset_bundle()
+        collections = {"process": bundle.prints, "filament": bundle.filaments}
+        found: dict[PresetKey, Settings] = {}
+        for key in keys:
+            kind, name = key
+            preset = collections[kind].find_preset(name)
+            if preset is not None:
+                found[key] = _settings(preset)
+        return found
 
     def export_project(self, path: Path) -> None:
         orca.host.plater().export_3mf_copy(str(path))
@@ -203,6 +220,33 @@ def _user_folder(file: str) -> str | None:
         return None
     index = parts.index("user")
     return parts[index + 1] if index + 1 < len(parts) else None
+
+
+def _settings(preset: Any) -> dict[str, str]:
+    return {
+        key: str(value)
+        for key in preset.config_keys()
+        if (value := preset.config_value(key)) is not None
+    }
+
+
+def _in_use(preset: Any) -> SelectedPreset:
+    return SelectedPreset(name=str(preset.name), settings=_settings(preset))
+
+
+def _filaments_in_use(bundle: Any) -> tuple[SelectedPreset | None, ...]:
+    """Each slot's filament preset; a slot using the preset being edited gets its edits."""
+    edited = bundle.filaments.get_edited_preset()
+    edited_name = str(edited.name) if edited.is_dirty else None
+    in_use: list[SelectedPreset | None] = []
+    for preset in bundle.current_filament_presets():
+        if preset is None:
+            in_use.append(None)
+        elif str(preset.name) == edited_name:
+            in_use.append(_in_use(edited))
+        else:
+            in_use.append(_in_use(preset))
+    return tuple(in_use)
 
 
 def _edits(collection: Any) -> PresetEdits | None:
