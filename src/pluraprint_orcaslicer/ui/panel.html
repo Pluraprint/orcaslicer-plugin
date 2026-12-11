@@ -18,6 +18,29 @@
          bottom, as it opens by default). Both render the same view model. -->
     <section class="bar" aria-label="Pluraprint">
       <span class="mark" title="Pluraprint"><!--! brand:icon-tiny-rounded.svg --></span>
+      <!-- User mode: the address, the sign-in code, or who is signed in. -->
+      <form class="bar-account" id="bar-address-form" hidden>
+        <label class="visually-hidden" for="bar-address">Pluraprint address</label>
+        <input
+          class="field"
+          id="bar-address"
+          type="text"
+          inputmode="url"
+          autocomplete="url"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="Pluraprint address"
+        />
+        <button type="submit" class="primary compact">Sign in</button>
+      </form>
+      <div class="bar-account" id="bar-approving" hidden>
+        <span class="bar-code-label">Approve in your browser</span>
+        <span class="code code-small" id="bar-code"></span>
+        <button type="button" class="link" id="bar-cancel-sign-in">Cancel</button>
+      </div>
+      <div class="bar-account" id="bar-signed-out" hidden>
+        <button type="button" class="primary compact" id="bar-sign-in">Sign in to Pluraprint</button>
+      </div>
       <div class="bar-person" id="bar-person" hidden>
         <span class="bar-person-name" id="bar-person-name"></span>
         <button type="button" class="link" id="bar-clear-person" hidden>Not you?</button>
@@ -26,6 +49,7 @@
       <p class="bar-line" id="bar-line" role="status" aria-live="polite"></p>
       <div class="bar-actions">
         <button type="button" class="secondary" id="bar-dismiss" hidden>Done</button>
+        <button type="button" class="primary bar-send" id="bar-job-action" hidden></button>
         <button type="button" class="primary bar-send" id="bar-send" disabled aria-describedby="bar-line">
           <span id="bar-send-label">Send to Pluraprint</span>
           <span class="bar-progress" id="bar-progress" hidden>
@@ -45,6 +69,67 @@
 
     <main class="content">
       <div class="notice" id="notice" role="status" hidden></div>
+
+      <!-- User mode: signing in to Pluraprint, and who is signed in. -->
+      <section class="account" id="account" aria-label="Your Pluraprint account" hidden>
+        <form class="account-panel" id="address-form" hidden>
+          <div class="account-title">Sign in to Pluraprint</div>
+          <label class="field-label" for="address">Pluraprint address</label>
+          <div class="field-row">
+            <input
+              class="field"
+              id="address"
+              type="text"
+              inputmode="url"
+              autocomplete="url"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="print.example.edu"
+              aria-describedby="address-hint"
+            />
+            <button type="submit" class="primary compact" id="address-submit">Sign in</button>
+          </div>
+          <p class="account-hint" id="address-hint">
+            Your browser opens so you can approve this computer. You do this once.
+          </p>
+          <button type="button" class="link" id="address-cancel" hidden>Keep the current address</button>
+        </form>
+
+        <div class="account-panel" id="signed-out" hidden>
+          <div class="account-title">Sign in to send</div>
+          <p class="account-hint">
+            Projects you send go to <strong id="signed-out-host"></strong> as you.
+          </p>
+          <button type="button" class="primary" id="sign-in">Sign in to Pluraprint</button>
+          <button type="button" class="link" id="change-address">Use another address</button>
+        </div>
+
+        <div class="account-panel" id="starting" hidden>
+          <div class="account-title">Starting sign-in…</div>
+          <div class="progress indeterminate"><div class="progress-bar"></div></div>
+        </div>
+
+        <div class="account-panel" id="approving" hidden>
+          <div class="account-title">Approve in your browser</div>
+          <p class="account-hint">Check that the page shows this code, then approve.</p>
+          <div class="code" id="code" aria-label="Sign-in code"></div>
+          <div class="account-actions">
+            <button type="button" class="link" id="open-approval">Open the page again</button>
+            <button type="button" class="secondary" id="cancel-sign-in">Cancel</button>
+          </div>
+        </div>
+
+        <div class="person signed-in" id="signed-in" hidden>
+          <div class="avatar" id="account-avatar" aria-hidden="true"></div>
+          <div class="person-text">
+            <div class="person-name" id="account-name"></div>
+            <div class="person-hint" id="account-host"></div>
+          </div>
+          <button type="button" class="link" id="sign-out">Sign out</button>
+        </div>
+
+        <p class="account-message" id="account-message" role="alert" hidden></p>
+      </section>
 
       <section class="person" id="person" aria-label="Who is sending" hidden>
         <div class="avatar" id="avatar" aria-hidden="true"></div>
@@ -66,7 +151,7 @@
         <ul id="blocker-list"></ul>
       </section>
 
-      <section class="send" aria-label="Send">
+      <section class="send" id="send-section" aria-label="Send">
         <button type="button" class="primary" id="send" disabled aria-describedby="send-status">
           <span id="send-label">Send to Pluraprint</span>
         </button>
@@ -80,6 +165,27 @@
           <p class="result-hint" id="result-hint" hidden></p>
           <button type="button" class="secondary" id="dismiss">Done</button>
         </div>
+      </section>
+
+      <!-- User mode: the job a send made, and what comes next. -->
+      <section class="job-card" id="job-card" aria-labelledby="job-card-title" hidden>
+        <header class="job-card-head">
+          <div class="job-card-heading">
+            <span class="job-card-number" id="job-card-number"></span>
+            <h2 class="job-card-title" id="job-card-title"></h2>
+          </div>
+          <button type="button" class="icon-button" id="job-dismiss" aria-label="Done with this job" title="Done">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+          </button>
+        </header>
+        <p class="job-card-headline" id="job-card-headline" role="status" aria-live="polite"></p>
+        <ul class="materials" id="job-card-materials" aria-label="Materials"></ul>
+        <dl class="facts" id="job-card-facts"></dl>
+        <ol class="steps" id="job-card-steps" aria-label="Print rules"></ol>
+        <p class="job-card-message" id="job-card-message"></p>
+        <p class="job-card-error" id="job-card-error" role="alert" hidden></p>
+        <button type="button" class="primary" id="job-action" hidden></button>
+        <p class="station-note" id="job-station" hidden></p>
       </section>
 
       <p class="editing" id="editing" hidden></p>

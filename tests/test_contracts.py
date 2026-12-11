@@ -54,3 +54,11 @@ def test_unions_are_published() -> None:
     }
     assert schema_errors("TabMessage", {"type": "pluraprint.station.reset"}) == []
     assert schema_errors("StationPageRequest", {"target": {"kind": "job", "jobId": 7}}) == []
+
+
+def test_a_connected_launch_has_no_channel() -> None:
+    launch = load_fixture("launch.json")
+    connected = {key: value for key, value in launch.items() if key != "channel"}
+
+    assert schema_errors("Launch", {**connected, "mode": "connected"}) == []
+    assert schema_errors("Launch", {**connected, "mode": "managed"}) != []

@@ -32,20 +32,24 @@ LONG_POLL_SECONDS: Final = 25
 
 class ChannelClient:
     def __init__(self, launch: Launch, http: HttpClient | None = None) -> None:
-        self._launch = launch
+        """A kiosk's channel; a launch without one (``connected`` mode) has none to talk to."""
+        if launch.channel_url is None or launch.channel_key is None:
+            raise ValueError("this launch file names no channel to Pluraprint Desktop")
+        self._url = launch.channel_url
+        self._key = launch.channel_key
         # Loopback traffic must never go through a proxy.
         self._http = http or HttpClient(use_proxies=False, timeout=LONG_POLL_SECONDS + 10)
 
     @property
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._launch.channel_key}"}
+        return {"Authorization": f"Bearer {self._key}"}
 
     def session(self, after: int | None = None) -> ChannelSession:
         """The current session; with ``after``, waits until the revision passes it."""
         query = "" if after is None else f"?after={after}"
         response = self._http.request(
             "GET",
-            f"{self._launch.channel_url}{SESSION_PATH}{query}",
+            f"{self._url}{SESSION_PATH}{query}",
             headers=self._headers,
             timeout=LONG_POLL_SECONDS + 10 if after is not None else 10,
         )
@@ -54,7 +58,7 @@ class ChannelClient:
     def report(self, report: ChannelReport) -> None:
         self._http.request(
             "POST",
-            f"{self._launch.channel_url}{REPORT_PATH}",
+            f"{self._url}{REPORT_PATH}",
             headers=self._headers,
             json_body=report,
             timeout=10,
@@ -63,7 +67,7 @@ class ChannelClient:
     def clear_person(self) -> None:
         self._http.request(
             "POST",
-            f"{self._launch.channel_url}{CLEAR_PERSON_PATH}",
+            f"{self._url}{CLEAR_PERSON_PATH}",
             headers=self._headers,
             json_body={},
             timeout=10,
@@ -73,7 +77,7 @@ class ChannelClient:
         """Ask Desktop to bring its identification forward; the session names the person."""
         self._http.request(
             "POST",
-            f"{self._launch.channel_url}{REQUEST_PERSON_PATH}",
+            f"{self._url}{REQUEST_PERSON_PATH}",
             headers=self._headers,
             json_body={},
             timeout=10,
@@ -83,7 +87,7 @@ class ChannelClient:
         """A one-time link that signs the Pluraprint tab in to a station page."""
         response = self._http.request(
             "POST",
-            f"{self._launch.channel_url}{STATION_PAGE_PATH}",
+            f"{self._url}{STATION_PAGE_PATH}",
             headers=self._headers,
             json_body={"target": target},
             timeout=15,

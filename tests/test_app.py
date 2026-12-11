@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -29,16 +28,21 @@ from pluraprint_orcaslicer.contracts import (
     Bundle,
     ChannelReport,
     ChannelSession,
+    ConnectionToken,
+    Job,
     Matching,
     MatchingRequest,
+    PersonSession,
     ProjectDeclaration,
     ProjectStatus,
+    SignIn,
+    SignInStart,
     StationHome,
     StationJob,
     StationPage,
 )
 from pluraprint_orcaslicer.http import HttpError, NetworkError, ProgressCallback
-from pluraprint_orcaslicer.launch import Launch, parse_launch
+from pluraprint_orcaslicer.launch import Launch
 from pluraprint_orcaslicer.selection import PresetEdits, Selection
 from pluraprint_orcaslicer.state import SendState
 from pluraprint_orcaslicer.ui import panel_html
@@ -123,8 +127,8 @@ class FakeChannel(ChannelClient):
 class FakeServer(ServerClient):
     """The Pluraprint server: answers each request from its own script."""
 
-    def __init__(self, launch: Launch) -> None:
-        super().__init__(launch.origin, lambda _refresh: "unused", FakeHttp())
+    def __init__(self, origin: str) -> None:
+        super().__init__(origin, lambda _refresh: "unused", FakeHttp())
         self.bundles: list[BundleAnswer | Exception] = []
         self.matchings: list[Matching | Exception] = []
         self.uploads: list[ProjectStatus | Exception] = []
@@ -135,9 +139,27 @@ class FakeServer(ServerClient):
         self.uploaded: list[tuple[bytes, ProjectDeclaration]] = []
         self.idempotency_keys: list[str] = []
         self.polled: list[str] = []
+        self.origins: list[str] = []
+        self.refreshable: list[bool] = []
+        # User mode.
+        self.sign_ins: list[SignIn | Exception] = []
+        self.sign_in_requests: list[SignInStart] = []
+        self.tokens: list[ConnectionToken | Exception] = []
+        self.redeemed: list[tuple[str, str]] = []
+        self.mes: list[PersonSession | Exception] = []
+        self.me_tokens: list[str] = []
+        self.jobs: list[Job | Exception] = []
+        self.job_requests: list[int] = []
+        self.sends: list[Job | Exception] = []
+        self.sent_jobs: list[int] = []
+        self.sign_outs: list[str] = []
+        self.sign_out_error: Exception | None = None
 
     def use_token(self, token: Callable[[bool], str]) -> None:
         self._token = token
+
+    def use_origin(self, origin: str) -> None:
+        self._origin = origin
 
     def token(self, refresh: bool = False) -> str:
         return self._token(refresh)
@@ -174,6 +196,35 @@ class FakeServer(ServerClient):
     def project(self, project_id: str) -> ProjectStatus:
         self.polled.append(project_id)
         return take(self.statuses)
+
+    def start_sign_in(self, request: SignInStart) -> SignIn:
+        self.sign_in_requests.append(request)
+        return take(self.sign_ins)
+
+    def redeem(self, sign_in_id: str, verifier: str) -> ConnectionToken:
+        self.redeemed.append((sign_in_id, verifier))
+        return take(self.tokens)
+
+    def sign_out(self) -> None:
+        self.sign_outs.append(self._token(False))
+        if self.sign_out_error is not None:
+            raise self.sign_out_error
+
+    def me(self) -> PersonSession:
+        self.me_tokens.append(self._token(False))
+        if not self.mes:
+            raise NetworkError("no answer scripted")
+        return take(self.mes)
+
+    def job(self, job_id: int) -> Job:
+        self._token(False)
+        self.job_requests.append(job_id)
+        return take(self.jobs)
+
+    def send_job(self, job_id: int) -> Job:
+        self._token(False)
+        self.sent_jobs.append(job_id)
+        return take(self.sends)
 
 
 @dataclass
@@ -237,10 +288,13 @@ def make_harness(
 ) -> Harness:
     worker, clock = ManualWorker(), Clock()
     channel = FakeChannel(launch, session)
-    server = FakeServer(launch)
+    server = FakeServer(launch.origin)
 
-    def make_server(_launch: Launch, token: Callable[[bool], str]) -> ServerClient:
+    def make_server(origin: str, token: Callable[[bool], str], refreshable: bool) -> ServerClient:
         server.use_token(token)
+        server.origins.append(origin)
+        server.refreshable.append(refreshable)
+        server.use_origin(origin)  # One fake stands for every server.
         return server
 
     app = App(
@@ -294,19 +348,6 @@ def test_start_creates_a_hidden_panel_and_ready_renders_a_state(harness: Harness
     assert state["notice"] == {"tone": "warning", "text": "Waiting for Pluraprint Desktop…"}
     assert harness.app.state.orca_version == "2.5.3"
     assert harness.app.state.selection.printer == full("Bambu Lab X1C 0.4")
-
-
-def test_start_without_a_launch_file_explains(host: FakeHost, harness: Harness) -> None:
-    (host.storage_dir() / LAUNCH_FILE).unlink()
-
-    harness.app.start()
-    harness.message("ready")
-
-    assert harness.panel.last_state["notice"] == {
-        "tone": "critical",
-        "text": "This OrcaSlicer isn't connected to Pluraprint. Open it from Pluraprint Desktop.",
-    }
-    assert harness.worker.later == []  # Nothing to sync without an instance.
 
 
 def test_session_identifies_the_station_and_person(harness: Harness) -> None:
@@ -423,24 +464,6 @@ def test_a_failed_sync_is_shown_and_retried(harness: Harness) -> None:
 
 def test_a_managed_kiosk_takes_presets_as_the_server_renders_them(connected: Harness) -> None:
     assert connected.server.renderings == [None]
-
-
-def test_a_connected_orca_asks_for_flattened_presets(
-    host: FakeHost,
-    launch_doc: dict[str, Any],
-    session_doc: ChannelSession,
-    bundle_doc: Bundle,
-) -> None:
-    launch_doc = {**launch_doc, "mode": "connected"}
-    storage = host.storage_dir()
-    storage.mkdir(parents=True)
-    (storage / LAUNCH_FILE).write_text(json.dumps(launch_doc), encoding="utf-8")
-    host.selection = selection()
-    harness = make_harness(host, parse_launch(launch_doc), session_doc, bundle_doc)
-
-    harness.connect()
-
-    assert harness.server.renderings == ["flattened"]
 
 
 def test_print_settings_not_ready_waits_as_asked(harness: Harness) -> None:
@@ -1239,38 +1262,6 @@ def test_orca_print_asks_desktop_when_the_station_wants_people_identified(
 
     assert handoff.state.phase == "exporting"
     assert len(connected.host.exported) == 2
-
-
-def test_beside_a_persons_own_orca_the_identify_link_brings_desktop_forward(
-    host: FakeHost,
-    launch_doc: dict[str, Any],
-    session_doc: ChannelSession,
-    bundle_doc: Bundle,
-) -> None:
-    launch_doc = {**launch_doc, "mode": "connected"}
-    storage = host.storage_dir()
-    storage.mkdir(parents=True)
-    (storage / LAUNCH_FILE).write_text(json.dumps(launch_doc), encoding="utf-8")
-    host.selection = selection()
-    harness = make_harness(host, parse_launch(launch_doc), session_doc, bundle_doc)
-    harness.connect()
-    harness.app.apply_session(changed(harness.channel.current, person=None))
-    harness.server.uploads.append(identification_required())
-
-    harness.message("send")
-    harness.worker.run()
-
-    assert harness.host.opened_links == [
-        f"pluraprint-desktop://identify?server=https%3A%2F%2Fprint.example.edu&pid={os.getpid()}"
-    ]
-    assert harness.channel.requested == 0
-
-    # Without a way to open it, Desktop is asked over the channel instead.
-    harness.host.links_open = False
-    harness.message("dismiss")
-    harness.message("send")
-    harness.worker.run()
-    assert harness.channel.requested == 1
 
 
 def test_orca_print_is_refused_while_sending(connected: Harness) -> None:

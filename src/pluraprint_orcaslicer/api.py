@@ -1,4 +1,9 @@
-"""The Pluraprint server's OrcaSlicer API (``/api/slicing/v1/orca``)."""
+"""The Pluraprint server's OrcaSlicer API (``/api/slicing/v1/orca``).
+
+A kiosk sends the station's token from Pluraprint Desktop, which renews it. User mode sends the
+person's connection token (``account.py``), which nothing renews: a refused one means signing in
+again. Starting and redeeming a sign-in carry no token at all.
+"""
 
 from __future__ import annotations
 
@@ -11,10 +16,16 @@ from urllib.parse import quote, urlencode
 from pluraprint_orcaslicer.contracts import (
     Bundle,
     BundleQuery,
+    ConnectionRedeem,
+    ConnectionToken,
+    Job,
     Matching,
     MatchingRequest,
+    PersonSession,
     ProjectDeclaration,
     ProjectStatus,
+    SignIn,
+    SignInStart,
 )
 from pluraprint_orcaslicer.http import (
     HttpClient,
@@ -27,11 +38,16 @@ from pluraprint_orcaslicer.http import (
 BUNDLE_PATH: Final = "/api/slicing/v1/orca/bundle"
 MATCHING_PATH: Final = "/api/slicing/v1/orca/matching"
 PROJECTS_PATH: Final = "/api/slicing/v1/orca/projects"
+CONNECTIONS_PATH: Final = "/api/slicing/v1/orca/connections"
+ME_PATH: Final = "/api/slicing/v1/orca/me"
+JOBS_PATH: Final = "/api/slicing/v1/orca/jobs"
 #: Makes a retried upload return the first upload's status instead of making a second job.
 IDEMPOTENCY_HEADER: Final = "Idempotency-Key"
 
 #: Error codes after which a fresh token is worth one more try.
 _TOKEN_CODES: Final = frozenset({"token_expired", "token_missing", "token_invalid"})
+#: Error codes that end a User mode connection: sign in again.
+SIGNED_OUT_CODES: Final = _TOKEN_CODES | {"personal_disabled"}
 
 #: How the server renders presets: on Orca's stock profiles, or with every setting written out.
 Rendering = Literal["inheriting", "flattened"]
@@ -51,11 +67,21 @@ class ServerClient:
         origin: str,
         token: Callable[[bool], str],
         http: HttpClient,
+        *,
+        refreshable: bool = True,
     ) -> None:
-        """``token(refresh)`` returns the current bearer token, or a new one when asked."""
+        """``token(refresh)`` returns the current bearer token, or a new one when asked.
+
+        With ``refreshable`` False (User mode) a refused token is not asked for again.
+        """
         self._origin = origin
         self._token = token
         self._http = http
+        self._refreshable = refreshable
+
+    @property
+    def origin(self) -> str:
+        return self._origin
 
     def bundle(
         self,
@@ -119,6 +145,33 @@ class ServerClient:
         path = f"{PROJECTS_PATH}/{quote(project_id, safe='')}"
         return cast("ProjectStatus", self._send("GET", path).json())
 
+    # -- User mode ------------------------------------------------------------------------
+
+    def start_sign_in(self, request: SignInStart) -> SignIn:
+        """Start a sign-in the person approves in their browser. No token."""
+        response = self._send("POST", CONNECTIONS_PATH, json_body=request, auth=False)
+        return cast("SignIn", response.json())
+
+    def redeem(self, sign_in_id: str, verifier: str) -> ConnectionToken:
+        """The connection token once the person approved; ``sign_in_pending`` until then."""
+        body: ConnectionRedeem = {"verifier": verifier}
+        path = f"{CONNECTIONS_PATH}/{quote(sign_in_id, safe='')}/token"
+        return cast("ConnectionToken", self._send("POST", path, json_body=body, auth=False).json())
+
+    def sign_out(self) -> None:
+        """End this connection on the server."""
+        self._send("DELETE", f"{CONNECTIONS_PATH}/current")
+
+    def me(self) -> PersonSession:
+        return cast("PersonSession", self._send("GET", ME_PATH).json())
+
+    def job(self, job_id: int) -> Job:
+        return cast("Job", self._send("GET", f"{JOBS_PATH}/{int(job_id)}").json())
+
+    def send_job(self, job_id: int) -> Job:
+        """Send a prepared job to print; the job as it is afterwards."""
+        return cast("Job", self._send("POST", f"{JOBS_PATH}/{int(job_id)}/send").json())
+
     def _send(
         self,
         method: str,
@@ -129,10 +182,11 @@ class ServerClient:
         multipart: Multipart | None = None,
         progress: ProgressCallback | None = None,
         timeout: float | None = None,
+        auth: bool = True,
     ) -> Response:
         refreshed = False
         while True:
-            request_headers = {"Authorization": f"Bearer {self._token(refreshed)}"}
+            request_headers = {"Authorization": f"Bearer {self._token(refreshed)}"} if auth else {}
             request_headers.update(headers or {})
             try:
                 return self._http.request(
@@ -145,14 +199,28 @@ class ServerClient:
                     timeout=timeout,
                 )
             except HttpError as error:
-                if error.status == 401 and error.code in _TOKEN_CODES and not refreshed:
+                if (
+                    auth
+                    and self._refreshable
+                    and error.status == 401
+                    and error.code in _TOKEN_CODES
+                    and not refreshed
+                ):
                     refreshed = True
                     continue
                 raise
 
 
-def describe(error: HttpError, orca_version: str | None = None) -> str:
-    """One sentence for the panel about a refused request, by the server's stable code."""
+def describe(error: HttpError, orca_version: str | None = None, *, kiosk: bool = True) -> str:
+    """One sentence for the panel about a refused request, by the server's stable code.
+
+    ``kiosk`` False words it for a person's own OrcaSlicer (User mode), where there is no
+    Pluraprint Desktop to restart and signing in takes the place of identifying.
+    """
+    if not kiosk:
+        sentence = _describe_for_person(error)
+        if sentence is not None:
+            return sentence
     match error.code:
         case "orca_version_unsupported":
             version = f"OrcaSlicer {orca_version}" if orca_version else "this OrcaSlicer"
@@ -193,3 +261,42 @@ def describe(error: HttpError, orca_version: str | None = None) -> str:
             return "Pluraprint didn't accept this kiosk. Restart Pluraprint Desktop."
         case _:
             return error.message
+
+
+def _describe_for_person(error: HttpError) -> str | None:
+    """User mode's sentences, where they differ from a kiosk's."""
+    match error.code:
+        case code if code in _TOKEN_CODES:
+            return "Your Pluraprint sign-in has ended. Sign in again to send."
+        case "personal_disabled":
+            return (
+                "Sending from your own OrcaSlicer is turned off on this Pluraprint. "
+                "Ask your administrator, or send from a Pluraprint station."
+            )
+        case "person_forbidden":
+            return (
+                error.message or "Your Pluraprint role doesn't allow this. Ask your administrator."
+            )
+        case "identification_required" | "station_forbidden":
+            return "Sign in to Pluraprint to send."
+        case "invalid_request":
+            return "Pluraprint couldn't read the plugin's request. Update the Pluraprint plugin."
+        case "sign_in_denied":
+            return "The sign-in was declined. Sign in again if that wasn't you."
+        case "sign_in_expired":
+            return "The sign-in wasn't approved in time. Sign in again."
+        case "sign_in_invalid":
+            return "That sign-in can't be used any more. Sign in again."
+        case "sign_in_pending":
+            return "Waiting for you to approve the sign-in in your browser…"
+        case "job_not_found":
+            return "Pluraprint has no job of yours with that number."
+        case "job_unavailable":
+            # The server says why.
+            return error.message or "This job can't be sent to print now."
+        case "job_changed":
+            return "The job changed meanwhile. Check it, then try again."
+        case "http_error" if error.status in (401, 403):
+            return "Pluraprint didn't accept your sign-in. Sign in again."
+        case _:
+            return None

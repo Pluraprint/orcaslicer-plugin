@@ -49,7 +49,41 @@ def test_parse_launch_normalizes_addresses(launch_doc: dict[str, Any]) -> None:
     assert launch.mode == "connected"
     assert launch.origin == "http://print.example.edu:8080"
     assert launch.instance_name is None
+    assert launch.channel_url is None  # User mode never uses Desktop's channel.
+
+
+def test_a_kiosk_channel_drops_its_trailing_slash(launch_doc: dict[str, Any]) -> None:
+    launch = parse_launch(with_changes(launch_doc, channel__url="http://127.0.0.1:47615/"))
+
     assert launch.channel_url == "http://127.0.0.1:47615"
+
+
+def test_a_connected_launch_needs_no_channel(launch_doc: dict[str, Any]) -> None:
+    document = {key: value for key, value in launch_doc.items() if key != "channel"}
+
+    launch = parse_launch({**document, "mode": "connected"})
+
+    assert launch.mode == "connected"
+    assert launch.origin == "https://print.example.edu"
+    assert launch.instance_name == "Example Makerspace"
+    assert (launch.channel_url, launch.channel_key) == (None, None)
+
+
+@pytest.mark.parametrize("channel", [None, "http://127.0.0.1:47615", {"url": "https://x"}])
+def test_a_connected_launch_ignores_any_channel(
+    launch_doc: dict[str, Any], channel: object
+) -> None:
+    launch = parse_launch({**launch_doc, "mode": "connected", "channel": channel})
+
+    assert launch.channel_url is None
+    assert launch.channel_key is None
+
+
+def test_a_managed_launch_needs_its_channel(launch_doc: dict[str, Any]) -> None:
+    document = {key: value for key, value in launch_doc.items() if key != "channel"}
+
+    with pytest.raises(LaunchError, match=DAMAGED):
+        parse_launch(document)
 
 
 @pytest.mark.parametrize(
@@ -93,7 +127,7 @@ def test_parse_launch_rejects_a_document_that_is_not_an_object() -> None:
 def test_repr_hides_the_channel_key(launch_doc: dict[str, Any]) -> None:
     launch = parse_launch(launch_doc)
 
-    assert launch.channel_key not in repr(launch)
+    assert launch_doc["channel"]["key"] not in repr(launch)
     assert "channel_url='http://127.0.0.1:47615'" in repr(launch)
 
 

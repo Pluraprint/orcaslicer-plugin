@@ -1,7 +1,10 @@
 """The launch file Pluraprint Desktop writes before it starts OrcaSlicer.
 
-It names the Pluraprint instance and the local channel to Desktop (``Launch`` in
-``schemas/protocol-1.json``). Desktop rewrites it on every launch; the plugin only reads it.
+It names the Pluraprint instance and, for a kiosk (``managed``), the local channel to Desktop
+(``Launch`` in ``schemas/protocol-1.json``). For a person's own OrcaSlicer (``connected``, User
+mode) Desktop writes no channel: the plugin never talks to Desktop there, and the instance only
+suggests the address to sign in to. Desktop rewrites the file on every launch; the plugin only
+reads it.
 """
 
 from __future__ import annotations
@@ -28,8 +31,9 @@ class Launch:
     mode: Literal["managed", "connected"]
     origin: str
     instance_name: str | None
-    channel_url: str
-    channel_key: str
+    #: Desktop's local channel: a kiosk's only; None in ``connected`` mode.
+    channel_url: str | None
+    channel_key: str | None
 
     def __repr__(self) -> str:
         # The channel key authorizes the local channel; keep it out of logs and tracebacks.
@@ -71,20 +75,26 @@ def parse_launch(document: object) -> Launch:
             "Update Pluraprint Desktop."
         )
     mode = data.get("mode")
+    if mode not in ("managed", "connected"):
+        raise LaunchError("Pluraprint's launch file is damaged. Restart Pluraprint Desktop.")
     instance = _object(data.get("instance"))
-    channel = _object(data.get("channel"))
     origin = _origin(instance.get("origin"))
     name = instance.get("name")
+    instance_name = name if isinstance(name, str) and name else None
+    if mode == "connected":
+        # User mode never uses Desktop's channel, so whatever is there is ignored.
+        return Launch(mode, origin, instance_name, channel_url=None, channel_key=None)
+    channel = _object(data.get("channel"))
     url = channel.get("url")
     key = channel.get("key")
-    if mode not in ("managed", "connected") or not _is_loopback_http(url):
+    if not _is_loopback_http(url):
         raise LaunchError("Pluraprint's launch file is damaged. Restart Pluraprint Desktop.")
     if not isinstance(key, str) or not _KEY.match(key):
         raise LaunchError("Pluraprint's launch file is damaged. Restart Pluraprint Desktop.")
     return Launch(
         mode=mode,
         origin=origin,
-        instance_name=name if isinstance(name, str) and name else None,
+        instance_name=instance_name,
         channel_url=cast("str", url).rstrip("/"),
         channel_key=key,
     )

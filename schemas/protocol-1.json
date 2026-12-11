@@ -5,74 +5,126 @@
   "description": "Contracts between the plugin, Pluraprint Desktop and a Pluraprint server, protocol 1. Generated from @pluraprint/types; do not edit.",
   "$defs": {
     "Launch": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "type": "number",
-          "const": 1
-        },
-        "mode": {
-          "type": "string",
-          "enum": [
-            "managed",
-            "connected"
-          ]
-        },
-        "instance": {
+      "oneOf": [
+        {
           "type": "object",
           "properties": {
-            "origin": {
-              "type": "string",
-              "format": "uri"
+            "protocol": {
+              "type": "number",
+              "const": 1
             },
-            "name": {
-              "anyOf": [
-                {
+            "mode": {
+              "type": "string",
+              "const": "managed"
+            },
+            "instance": {
+              "type": "object",
+              "properties": {
+                "origin": {
                   "type": "string",
-                  "maxLength": 200
+                  "format": "uri"
                 },
-                {
-                  "type": "null"
+                "name": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
-              ]
+              },
+              "required": [
+                "origin",
+                "name"
+              ],
+              "title": "LaunchInstance"
+            },
+            "channel": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "key": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{43,128}$"
+                }
+              },
+              "required": [
+                "url",
+                "key"
+              ],
+              "title": "LaunchChannel"
+            },
+            "writtenAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             }
           },
           "required": [
-            "origin",
-            "name"
+            "protocol",
+            "mode",
+            "instance",
+            "channel",
+            "writtenAt"
           ],
-          "title": "LaunchInstance"
+          "title": "ManagedLaunch"
         },
-        "channel": {
+        {
           "type": "object",
           "properties": {
-            "url": {
-              "type": "string",
-              "format": "uri"
+            "protocol": {
+              "type": "number",
+              "const": 1
             },
-            "key": {
+            "mode": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{43,128}$"
+              "const": "connected"
+            },
+            "instance": {
+              "type": "object",
+              "properties": {
+                "origin": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "name": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "origin",
+                "name"
+              ],
+              "title": "LaunchInstance"
+            },
+            "writtenAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             }
           },
           "required": [
-            "url",
-            "key"
+            "protocol",
+            "mode",
+            "instance",
+            "writtenAt"
           ],
-          "title": "LaunchChannel"
-        },
-        "writtenAt": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          "title": "ConnectedLaunch"
         }
-      },
-      "required": [
-        "protocol",
-        "mode",
-        "instance",
-        "channel",
-        "writtenAt"
       ]
     },
     "ChannelSession": {
@@ -1356,6 +1408,392 @@
         "result",
         "retryAfterSeconds"
       ]
+    },
+    "SignInStart": {
+      "type": "object",
+      "properties": {
+        "challenge": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "pluginVersion": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "orcaVersion": {
+          "type": "string",
+          "maxLength": 40
+        }
+      },
+      "required": [
+        "challenge",
+        "deviceName",
+        "pluginVersion",
+        "orcaVersion"
+      ],
+      "title": "SignInStart"
+    },
+    "SignIn": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "userCode": {
+          "type": "string",
+          "pattern": "^[A-Z2-9]{4}-[A-Z2-9]{4}$"
+        },
+        "approveUrl": {
+          "type": "string",
+          "format": "uri"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "pollSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        }
+      },
+      "required": [
+        "id",
+        "userCode",
+        "approveUrl",
+        "expiresAt",
+        "pollSeconds"
+      ],
+      "title": "SignIn"
+    },
+    "ConnectionRedeem": {
+      "type": "object",
+      "properties": {
+        "verifier": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{43,128}$"
+        }
+      },
+      "required": [
+        "verifier"
+      ],
+      "title": "ConnectionRedeem"
+    },
+    "ConnectionToken": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "pattern": "^ppo_[A-Za-z0-9]{16}_[A-Za-z0-9_-]{43}$"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "person": {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "email": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 320
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "userId",
+            "name",
+            "email"
+          ],
+          "title": "PersonIdentity"
+        }
+      },
+      "required": [
+        "token",
+        "expiresAt",
+        "person"
+      ],
+      "title": "ConnectionToken"
+    },
+    "PersonSession": {
+      "type": "object",
+      "properties": {
+        "person": {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "email": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 320
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "userId",
+            "name",
+            "email"
+          ],
+          "title": "PersonIdentity"
+        },
+        "appUrl": {
+          "type": "string",
+          "format": "uri"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+        },
+        "can": {
+          "type": "object",
+          "properties": {
+            "send": {
+              "type": "boolean"
+            },
+            "sendToPrint": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "send",
+            "sendToPrint"
+          ],
+          "title": "PersonCan"
+        }
+      },
+      "required": [
+        "person",
+        "appUrl",
+        "expiresAt",
+        "can"
+      ],
+      "title": "PersonSession"
+    },
+    "Job": {
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "printerModel": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 120
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "materials": {
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "slot": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "color": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^#[0-9A-Fa-f]{6}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "slot",
+              "name",
+              "color"
+            ],
+            "title": "JobMaterial"
+          }
+        },
+        "durationSeconds": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "materialGrams": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "amount": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "currency": {
+                  "type": "string",
+                  "minLength": 3,
+                  "maxLength": 3
+                }
+              },
+              "required": [
+                "amount",
+                "currency"
+              ],
+              "title": "JobCost"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headline": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "steps": {
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "done",
+                  "current",
+                  "waiting",
+                  "skipped"
+                ]
+              },
+              "detail": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "label",
+              "state",
+              "detail"
+            ],
+            "title": "JobStep"
+          }
+        },
+        "next": {
+          "type": "string",
+          "enum": [
+            "send",
+            "open",
+            "station",
+            "wait",
+            "done"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        }
+      },
+      "required": [
+        "jobId",
+        "name",
+        "status",
+        "printerModel",
+        "materials",
+        "durationSeconds",
+        "materialGrams",
+        "cost",
+        "headline",
+        "steps",
+        "next",
+        "message",
+        "url"
+      ],
+      "title": "Job"
     },
     "Error": {
       "type": "object",

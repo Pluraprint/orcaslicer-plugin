@@ -1,0 +1,10 @@
+{
+  "person": {
+    "userId": "0f8b6c4a-2d3e-4f50-9a1b-7c8d9e0f1a2b",
+    "name": "Ada Lovelace",
+    "email": "ada@example.edu"
+  },
+  "appUrl": "https://print.example.edu",
+  "expiresAt": "2027-02-14T08:00:00Z",
+  "can": { "send": true, "sendToPrint": true }
+}

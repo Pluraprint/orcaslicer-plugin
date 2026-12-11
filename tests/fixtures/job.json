@@ -1,0 +1,22 @@
+{
+  "jobId": 1042,
+  "name": "Benchy",
+  "status": "ready",
+  "printerModel": "Bambu Lab X1C",
+  "materials": [
+    { "slot": 1, "name": "PLA Red", "color": "#D32F2F" },
+    { "slot": 2, "name": "PETG Any color", "color": null }
+  ],
+  "durationSeconds": 5400,
+  "materialGrams": 23.4,
+  "cost": { "amount": 1.17, "currency": "USD" },
+  "headline": "Ready to send to print",
+  "steps": [
+    { "label": "Sliced", "state": "done", "detail": null },
+    { "label": "Approval", "state": "skipped", "detail": null },
+    { "label": "Send to print", "state": "current", "detail": "You send it when you're ready" }
+  ],
+  "next": "send",
+  "message": "Send it to print when you're ready.",
+  "url": "https://print.example.edu/jobs/1042/prepare"
+}

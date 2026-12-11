@@ -1,13 +1,22 @@
 """The plugin at run time: state, threads, Desktop, the server and the panel.
 
+Two modes, chosen by the launch file at start:
+
+- **Kiosk mode** (Desktop's ``managed`` launch file): Desktop's session gives the station, its
+  token and the identified person; sent jobs open in the Pluraprint tab and the job window.
+- **User mode** (anything else): a person's own OrcaSlicer. The person signs in to Pluraprint
+  from the panel (``account.py``), sends as themselves, and follows the job in the panel. No
+  channel, tab, job window or identification.
+
 Threads, and what may run on each:
 
 - **UI thread** (panel messages): reading the selection and exporting the project. Orca only
   allows these there. Lifecycle events may arrive on any thread, so they ask the page to
   send a ``refresh`` message back, which arrives on the UI thread.
-- **Channel thread**: long-polls Desktop for the session (tokens, person, sync hint).
-- **Worker thread**: bundle sync, matching, uploads and reports, one at a time. It also opens
-  the job window, which Orca files under the plugin running on the calling thread.
+- **Channel thread** (kiosk): long-polls Desktop for the session (tokens, person, sync hint).
+- **Worker thread**: bundle sync, matching, uploads and reports, one at a time; in User mode
+  also sign-in, sign-out and following the sent job. It also opens the job window, which Orca
+  files under the plugin running on the calling thread.
 - **Slicing thread**: the slicing check, which only reads the current manifest.
 - **Orca's job thread**: Orca's Print or Send through the Pluraprint printer agent waits there
   (``agent.PluraprintAgent.hand_over``) while the app exports on the UI thread and uploads on
@@ -21,13 +30,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import secrets
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, cast
@@ -35,8 +43,22 @@ from typing import Any, Final, cast
 from pluraprint_orcaslicer import declaration as declarations
 from pluraprint_orcaslicer import origins
 from pluraprint_orcaslicer.__about__ import __version__
+from pluraprint_orcaslicer.account import (
+    AccountStore,
+    AddressError,
+    Verifier,
+    connection_from,
+    device_name,
+    normalize_address,
+    same_origin_link,
+    timestamp,
+    web_link,
+)
+from pluraprint_orcaslicer.account import (
+    Connection as AccountConnection,
+)
 from pluraprint_orcaslicer.agent import IDENTIFY_SECONDS, NOT_IDENTIFIED, Handoff
-from pluraprint_orcaslicer.api import ServerClient, describe
+from pluraprint_orcaslicer.api import SIGNED_OUT_CODES, ServerClient, describe
 from pluraprint_orcaslicer.bundle import BundleStore, render
 from pluraprint_orcaslicer.channel import ChannelClient
 from pluraprint_orcaslicer.check import Problem, check
@@ -44,17 +66,30 @@ from pluraprint_orcaslicer.constants import BUNDLE_ID, PROTOCOL
 from pluraprint_orcaslicer.contracts import (
     ChannelReport,
     ChannelSession,
+    ConnectionToken,
+    Job,
     MatchingRequest,
     ProjectDeclaration,
     ProjectStatus,
+    SignInStart,
 )
-from pluraprint_orcaslicer.desktop_link import identify_link
 from pluraprint_orcaslicer.host import Host, Panel, Window
 from pluraprint_orcaslicer.http import HttpClient, HttpError, NetworkError
 from pluraprint_orcaslicer.launch import Launch, LaunchError, launch_path, read_launch
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import SELECTION_KEYS, Selection
-from pluraprint_orcaslicer.state import Blocker, SendState, State, SyncState, blockers, view
+from pluraprint_orcaslicer.state import (
+    ENDED_STATUSES,
+    AccountState,
+    Blocker,
+    JobState,
+    SendState,
+    SignInState,
+    State,
+    SyncState,
+    blockers,
+    view,
+)
 from pluraprint_orcaslicer.tab import Connection, DoneOutcome, StationHandle, StationView
 from pluraprint_orcaslicer.tls import create_ssl_context
 from pluraprint_orcaslicer.ui import panel_html
@@ -88,6 +123,23 @@ _PANEL_FILE: Final = "panel.json"
 _ALREADY_SENDING: Final = "Pluraprint is already sending a project. Try again when it's done."
 _IDENTIFY: Final = "Identify yourself in Pluraprint Desktop to send this print."
 _CLEARED: Final = "The kiosk was reset, so the project wasn't sent."
+#: User mode: how often to ask who is signed in and what they may do.
+ME_REFRESH_SECONDS: Final = 10 * 60
+#: User mode: how often to read the sent job while it isn't done, with the panel shown or not.
+JOB_POLL_SECONDS: Final = 10.0
+JOB_POLL_HIDDEN_SECONDS: Final = 60.0
+#: How long a sign-in lasts when the server's answer doesn't say.
+SIGN_IN_SECONDS: Final = 10 * 60
+#: Job statuses worth a notification when a followed job reaches them.
+_NOTIFY_STATUSES: Final = frozenset({"queued", "awaiting_approval"}) | ENDED_STATUSES
+_TAB_IN_USER_MODE: Final = (
+    "Pluraprint's station pages open only on Pluraprint kiosks. Use the Pluraprint panel to "
+    "send projects and follow your jobs."
+)
+
+#: Makes the Pluraprint server's client: its origin, the bearer token, and whether a refused
+#: token is worth asking for again (a kiosk's) or not (a person's).
+ServerFactory = Callable[[str, Callable[[bool], str], bool], ServerClient]
 
 
 class App:
@@ -97,7 +149,7 @@ class App:
         *,
         worker: Worker | None = None,
         channel: Callable[[Launch], ChannelClient] = ChannelClient,
-        server: Callable[[Launch, Callable[[bool], str]], ServerClient] | None = None,
+        server: ServerFactory | None = None,
         clock: Callable[[], float] = time.time,
         run_channel_thread: bool = True,
         detached: Callable[[Callable[[], None]], None] | None = None,
@@ -132,6 +184,15 @@ class App:
         self._handoff: Handoff | None = None
         #: Orca's queue onto its UI thread, from the printer agent's last hand-off.
         self._run_on_ui: Callable[[Callable[[], None]], None] | None = None
+        #: Whether the person can see the panel; the sent job is read more often then.
+        self._panel_visible = False
+        # User mode. The token lives here and in the connection file, never in ``State``.
+        self._accounts: AccountStore | None = None
+        self._connection: AccountConnection | None = None
+        self._sign_in: _PendingSignIn | None = None
+        self._me_pending = False
+        #: Bumped to stop following a job: only the latest generation's reads continue.
+        self._job_generation = 0
 
     # -- Lifecycle ------------------------------------------------------------------------
 
@@ -142,14 +203,17 @@ class App:
         the plugin's work on Orca's UI thread, so it exists even when nobody looks at it.
         """
         self._storage = self._host.storage_dir()
+        launch: Launch | None = None
         try:
             launch = read_launch(launch_path(self._storage))
         except LaunchError as error:
-            self._update(launch_error=str(error))
-        else:
+            _log.info("launch.user_mode", extra={"reason": str(error)})
+        if launch is not None and launch.mode == "managed":
             self._channel = self._make_channel(launch)
-            self._server = self._make_server(launch, self._token)
+            self._server = self._make_server(launch.origin, self._token, True)
             self._update(launch=launch)
+        else:
+            self._start_user_mode(launch)
         self._worker.start()
         if self._channel is not None and self._run_channel_thread:
             threading.Thread(
@@ -196,6 +260,7 @@ class App:
             with self._lock:
                 self._panel = panel
                 self._last_view = None
+        self._panel_visible = visible
         if visible:
             panel.show()
         else:
@@ -206,6 +271,7 @@ class App:
         and a hidden one takes its place to keep the plugin's work going."""
         with self._lock:
             self._panel = None
+        self._panel_visible = False
         if self._stopped.is_set():
             return
         self._remember_panel(visible=False)
@@ -259,9 +325,23 @@ class App:
                 self._worker.submit(self._clear_person)
             case "dismiss":
                 self._cancel_waiting()
+                self._stop_following_job()
                 self._update(send=SendState())
             case "retrySync":
                 self._schedule_sync(0)
+            case "signIn":
+                address = cast("dict[str, object]", message).get("address")
+                self.sign_in(address if isinstance(address, str) else None)
+            case "cancelSignIn":
+                self._cancel_sign_in()
+            case "openApproval":
+                self._worker.submit(self._open_approval)
+            case "signOut":
+                self._worker.submit(self._sign_out)
+            case "sendToPrint":
+                self._worker.submit(self._send_job_to_print)
+            case "openJob":
+                self._worker.submit(self._open_job)
             case _:
                 _log.debug("panel.unknown_message")
 
@@ -274,7 +354,7 @@ class App:
                 self._update(orca_version=self._host.orca_version())
             except Exception:  # noqa: BLE001 - a missing version only skips the check.
                 _log.warning("orca.version_unavailable", exc_info=True)
-        if self._store is None and self._storage is not None and self._state.launch is not None:
+        if self._store is None and self._storage is not None and self._has_server_mode():
             try:
                 store = BundleStore(self._host.bundle_dir(BUNDLE_ID), self._storage / "bundle")
             except Exception:  # noqa: BLE001 - reported in the panel instead.
@@ -417,17 +497,23 @@ class App:
             if handoff is not None:
                 self._refuse(handoff, _refusal(found))
             return
-        session = cast("ChannelSession", state.session)
-        person = session["person"]
         manifest = state.manifest
         if manifest is None or state.orca_version is None:
             if handoff is not None:
                 self._refuse(handoff, _refusal([]))
             return
-        if person is None and state.identify_to_send:
-            # This station sends only for people who identify: ask before exporting.
-            self._await_person(handoff)
-            return
+        person: Any = None
+        edited_from: int | None = None
+        if state.account is None:
+            session = cast("ChannelSession", state.session)
+            person = session["person"]
+            if person is None and state.identify_to_send:
+                # This station sends only for people who identify: ask before exporting.
+                self._await_person(handoff)
+                return
+            opened = session.get("openedJob")
+            edited_from = opened["jobId"] if opened else None
+        # In User mode the token says who sends: no person, and never an edited job.
         if handoff is not None and not handoff.update("exporting"):
             return  # Orca cancelled it.
         self._update(send=SendState("exporting"))
@@ -444,9 +530,7 @@ class App:
                 handoff.update("failed", message=message)
             _remove(path)
             return
-        opened = session.get("openedJob")
         selection, orca_version = state.selection, state.orca_version
-        edited_from = opened["jobId"] if opened else None
         # One key per send: retries of this send reuse it, so the server makes one job.
         idempotency_key = secrets.token_urlsafe(24)
         self._worker.submit(
@@ -483,18 +567,9 @@ class App:
         self._worker.submit(self._ask_to_identify)
 
     def _ask_to_identify(self) -> None:
-        """Bring Desktop's identification forward. Worker thread.
-
-        Beside a person's own OrcaSlicer, Desktop can't come to the front by itself, so the
-        plugin opens its ``identify`` link from OrcaSlicer, which is in front; Desktop gives
-        OrcaSlicer the screen back afterwards. A kiosk's Desktop is asked over the channel.
-        """
+        """Bring the kiosk's identification forward: Desktop is asked over the channel.
+        Worker thread."""
         self._host.notify("info", _IDENTIFY)
-        launch = self._state.launch
-        if launch is not None and launch.mode == "connected":
-            if self._host.open_link(identify_link(launch.origin, os.getpid())):
-                return
-            _log.warning("desktop.identify_link_failed")
         channel = self._channel
         if channel is None:
             return
@@ -536,6 +611,12 @@ class App:
         idempotency_key: str,
         handoff: Handoff | None = None,
     ) -> None:
+        if self._state.account is not None:
+            refusal = self._may_send()
+            if refusal is not None:
+                _remove(path)
+                self._fail_send(refusal, handoff)
+                return
         try:
             declaration = declarations.declaration(
                 selection=selection,
@@ -597,7 +678,14 @@ class App:
             self._update(send=SendState())
             return
         except HttpError as error:
-            if error.code == "identification_required" and "person" not in declaration:
+            if self._signed_out_by(error):
+                failure = describe(error, orca_version, kiosk=False)
+                return
+            if (
+                error.code == "identification_required"
+                and "person" not in declaration
+                and self._state.account is None
+            ):
                 # The station sends only for people who identify. Remember it, ask, and send
                 # again once someone has.
                 self._update(identify_to_send=True)
@@ -618,7 +706,7 @@ class App:
                     ),
                 )
                 return
-            failure = describe(error, orca_version)
+            failure = describe(error, orca_version, kiosk=self._state.account is None)
             return
         except NetworkError as error:
             failure = f"Couldn't reach Pluraprint. {error}"
@@ -661,7 +749,9 @@ class App:
             case "ready":
                 result = status.get("result")
                 self._update(send=SendState("ready", message=status.get("message"), result=result))
-                if result is not None:
+                if result is not None and self._state.account is not None:
+                    self._follow_job(result["jobId"])
+                elif result is not None:
                     job_id = result["jobId"]
                     self._tab.open({"kind": "job", "jobId": job_id})
                     if not self._open_job_window(job_id):
@@ -672,11 +762,15 @@ class App:
             case _:
                 self._update(send=SendState("slicing", message=status.get("message")))
                 if self._clock() >= deadline:
+                    where = (
+                        "Check your jobs in Pluraprint."
+                        if self._state.account is not None
+                        else "Check the station screen for its status."
+                    )
                     self._update(
                         send=SendState(
                             "failed",
-                            message="Pluraprint is still working on this project. "
-                            "Check the station screen for its status.",
+                            message=f"Pluraprint is still working on this project. {where}",
                         )
                     )
                     return
@@ -690,7 +784,9 @@ class App:
         try:
             status = server.project(project_id)
         except HttpError as error:
-            self._update(send=SendState("failed", message=describe(error)))
+            kiosk = self._state.account is None
+            self._signed_out_by(error)
+            self._update(send=SendState("failed", message=describe(error, kiosk=kiosk)))
             return
         except NetworkError:
             if self._clock() < deadline:
@@ -768,6 +864,486 @@ class App:
             self._window = None
         view.detach()
         self._update(job_window=False)
+
+    # -- User mode: signing in (UI thread for messages, worker for the network) -----------
+
+    def _start_user_mode(self, launch: Launch | None) -> None:
+        """A person's own OrcaSlicer: the address they entered, else the one Desktop's
+        ``connected`` launch file names, and the connection saved for it."""
+        assert self._storage is not None
+        accounts = AccountStore(self._storage)
+        self._accounts = accounts
+        origin = accounts.load_address()
+        instance_name: str | None = None
+        if launch is not None:
+            try:
+                launched = normalize_address(launch.origin)
+            except AddressError:
+                launched = None  # Plain HTTP: the person enters an https address instead.
+            if origin is None:
+                origin = launched
+            if origin is not None and origin == launched:
+                instance_name = launch.instance_name
+        connection = accounts.load_connection(origin) if origin is not None else None
+        message: str | None = None
+        if connection is not None and connection.expired(self._clock()):
+            accounts.delete_connection()
+            connection = None
+            message = "Your Pluraprint sign-in has ended. Sign in again to send."
+        with self._lock:
+            self._connection = connection
+        if origin is not None:
+            self._use_origin(origin)
+        self._update(
+            account=AccountState(
+                origin=origin,
+                instance_name=instance_name,
+                person=connection.person if connection is not None else None,
+                message=message,
+            )
+        )
+        if connection is not None:
+            self._worker.submit(self._refresh_me)
+
+    def _has_server_mode(self) -> bool:
+        """Whether this OrcaSlicer talks to a server at all: a kiosk, or User mode."""
+        return self._state.launch is not None or self._state.account is not None
+
+    def _can_sync(self) -> bool:
+        account = self._state.account
+        if account is not None:
+            return account.signed_in
+        return self._state.session is not None
+
+    @property
+    def _update_hint(self) -> str:
+        if self._state.account is not None:
+            return "Update the Pluraprint plugin."
+        return "Update Pluraprint Desktop."
+
+    def _use_origin(self, origin: str) -> None:
+        self._server = self._make_server(origin, self._user_token, False)
+
+    def _user_token(self, _refresh: bool) -> str:
+        """The person's connection token; nothing renews it (``refreshable`` is off)."""
+        with self._lock:
+            connection = self._connection
+        if connection is None:
+            raise HttpError(401, "token_missing", "Sign in to Pluraprint.")
+        return connection.token
+
+    def _update_account(self, **changes: Any) -> None:
+        """Change User mode's account in one step, so threads don't undo each other's changes."""
+        with self._lock:
+            account = self._state.account
+            if account is None:
+                return
+            self._state = replace(self._state, account=replace(account, **changes))
+        self._update()
+
+    def sign_in(self, address: str | None) -> None:
+        """**Sign in** from the panel, with the address typed there or the remembered one.
+        UI thread."""
+        account = self._state.account
+        if account is None or account.signed_in or account.starting:
+            return
+        origin = account.origin
+        if address is not None and address.strip():
+            try:
+                origin = normalize_address(address)
+            except AddressError as error:
+                self._update_account(message=str(error))
+                return
+        if origin is None:
+            self._update_account(message="Enter your Pluraprint address to sign in.")
+            return
+        with self._lock:
+            self._sign_in = None
+        self._update_account(starting=True, sign_in=None, message=None)
+        self._worker.submit(lambda: self._start_sign_in(origin))
+
+    def _start_sign_in(self, origin: str) -> None:
+        """Start a sign-in and open its approval page in the browser. Worker thread."""
+        account = self._state.account
+        if account is None or not account.starting:
+            return  # Cancelled before it started.
+        if origin != account.origin:
+            self._change_origin(origin)
+        server = self._server
+        assert server is not None
+        verifier = Verifier.new()
+        request: SignInStart = {
+            "challenge": verifier.challenge,
+            "deviceName": device_name(),
+            "pluginVersion": __version__[:40],
+            "orcaVersion": (self._state.orca_version or "unknown")[:40],
+        }
+        try:
+            answer = server.start_sign_in(request)
+        except HttpError as error:
+            self._update_account(starting=False, message=describe(error, kiosk=False))
+            return
+        except NetworkError as error:
+            self._update_account(
+                starting=False, message=f"Couldn't reach {_host_of(origin)}. {error}"
+            )
+            return
+        approve_url = answer["approveUrl"]
+        if not web_link(approve_url, origin):
+            _log.warning("sign_in.link_refused")
+            self._update_account(
+                starting=False,
+                message="Pluraprint sent a sign-in link the plugin won't open. "
+                "Ask your administrator to check Pluraprint's address.",
+            )
+            return
+        now = self._clock()
+        pending = _PendingSignIn(
+            id=answer["id"],
+            verifier=verifier,
+            origin=origin,
+            poll_seconds=float(min(max(answer["pollSeconds"], 1), 30)),
+            expires_at=timestamp(answer["expiresAt"]) or now + SIGN_IN_SECONDS,
+        )
+        with self._lock:
+            if not (self._state.account and self._state.account.starting):
+                return  # Cancelled meanwhile.
+            self._sign_in = pending
+        self._update_account(
+            starting=False, sign_in=SignInState(answer["userCode"], approve_url), message=None
+        )
+        if not self._host.open_link(approve_url):
+            _log.warning("sign_in.browser_unavailable")
+        self._worker.submit_later(pending.poll_seconds, lambda: self._poll_sign_in(pending))
+
+    def _change_origin(self, origin: str) -> None:
+        """The person entered another address: remember it, and forget the old server's
+        presets and printers."""
+        if self._accounts is not None:
+            try:
+                self._accounts.save_address(origin)
+            except OSError:
+                _log.warning("account.address_unsaved", exc_info=True)
+        self._use_origin(origin)
+        self._etag = None
+        self._update(manifest=None, matching=None, sync=SyncState())
+        self._update_account(origin=origin, instance_name=None, app_url=None)
+
+    def _poll_sign_in(self, pending: _PendingSignIn) -> None:
+        """Ask whether the person approved, until they do, decline or it expires. Worker."""
+        with self._lock:
+            if self._sign_in is not pending:
+                return  # Cancelled or replaced.
+        server = self._server
+        if server is None or server.origin != pending.origin:
+            return
+        if self._clock() >= pending.expires_at:
+            self._end_sign_in(pending, "The sign-in wasn't approved in time. Sign in again.")
+            return
+        try:
+            answer = server.redeem(pending.id, pending.verifier.value)
+        except HttpError as error:
+            if error.code == "sign_in_pending" or error.status == 429:
+                delay = min(max(error.retry_after or 0.0, pending.poll_seconds), 30.0)
+                self._worker.submit_later(delay, lambda: self._poll_sign_in(pending))
+                return
+            self._end_sign_in(pending, describe(error, kiosk=False))
+            return
+        except NetworkError:
+            self._worker.submit_later(pending.poll_seconds * 2, lambda: self._poll_sign_in(pending))
+            return
+        with self._lock:
+            if self._sign_in is not pending:
+                return
+            self._sign_in = None
+        try:
+            connection = self._save_connection(pending.origin, answer)
+        except ValueError:
+            self._end_sign_in(
+                pending,
+                "Pluraprint sent a sign-in this plugin can't use. Update the Pluraprint plugin.",
+            )
+            return
+        with self._lock:
+            self._connection = connection
+        person = answer["person"]
+        self._update_account(person=person, can=None, sign_in=None, message=None)
+        self._host.notify("info", f"Signed in to Pluraprint as {person['name']}.")
+        self._refresh_me()
+        self._schedule_sync(0)
+        self._rematch()
+
+    def _save_connection(self, origin: str, answer: ConnectionToken) -> AccountConnection:
+        """Keep the connection on disk; in memory only when the disk refuses."""
+        assert self._accounts is not None
+        try:
+            return self._accounts.save_connection(origin, answer)
+        except OSError:
+            _log.warning("account.connection_unsaved", exc_info=True)
+            return connection_from(origin, answer)
+
+    def _end_sign_in(self, pending: _PendingSignIn, message: str) -> None:
+        with self._lock:
+            if self._sign_in is pending:
+                self._sign_in = None
+        self._update_account(starting=False, sign_in=None, message=message)
+
+    def _cancel_sign_in(self) -> None:
+        with self._lock:
+            self._sign_in = None
+        self._update_account(starting=False, sign_in=None, message=None)
+
+    def _open_approval(self) -> None:
+        """Open the sign-in's approval page again. Worker thread."""
+        account = self._state.account
+        if account is None or account.sign_in is None or account.origin is None:
+            return
+        url = account.sign_in.approve_url
+        if web_link(url, account.origin):
+            self._host.open_link(url)
+
+    # -- User mode: who is signed in (worker) ---------------------------------------------
+
+    def _refresh_me(self) -> None:
+        """Ask who is signed in and what they may do, now and every few minutes."""
+        server = self._server
+        with self._lock:
+            connection = self._connection
+        if server is None or connection is None:
+            return
+        try:
+            me = server.me()
+        except HttpError as error:
+            if not self._signed_out_by(error):
+                _log.info("account.me_unavailable", extra={"code": error.code})
+                self._schedule_me()
+            return
+        except NetworkError:
+            self._schedule_me()
+            return
+        with self._lock:
+            if self._connection is not connection:
+                return  # Signed out meanwhile.
+            updated = replace(connection, person=me["person"], expires_at=me["expiresAt"])
+            self._connection = updated
+        if updated != connection and self._accounts is not None:
+            try:
+                self._accounts.update_connection(updated)
+            except OSError:
+                _log.warning("account.connection_unsaved", exc_info=True)
+        app_url = me["appUrl"] if web_link(me["appUrl"], connection.origin) else None
+        self._update_account(person=me["person"], can=me["can"], app_url=app_url)
+        self._schedule_me()
+
+    def _schedule_me(self) -> None:
+        with self._lock:
+            if self._me_pending:
+                return
+            self._me_pending = True
+
+        def refresh() -> None:
+            with self._lock:
+                self._me_pending = False
+            self._refresh_me()
+
+        self._worker.submit_later(ME_REFRESH_SECONDS, refresh)
+
+    def _may_send(self) -> str | None:
+        """Before a User mode send: why the person may not send now, or None. Worker."""
+        server = self._server
+        if server is None:
+            return "Sign in to Pluraprint to send."
+        try:
+            me = server.me()
+        except HttpError as error:
+            if self._signed_out_by(error):
+                return describe(error, kiosk=False)
+            return None  # The server decides when the project arrives.
+        except NetworkError:
+            return None
+        self._update_account(person=me["person"], can=me["can"])
+        if not me["can"]["send"]:
+            return "Your Pluraprint account can't send from OrcaSlicer. Ask your administrator."
+        return None
+
+    def _signed_out_by(self, error: HttpError) -> bool:
+        """In User mode, a refusal that ends the connection signs out here too."""
+        if self._state.account is None:
+            return False
+        if error.code not in SIGNED_OUT_CODES and not (
+            error.status == 401 and error.code == "http_error"
+        ):
+            return False
+        with self._lock:
+            signed_in = self._connection is not None
+        if signed_in:
+            self._signed_out(describe(error, kiosk=False))
+        return True
+
+    def _signed_out(self, message: str | None) -> None:
+        """Forget the connection here: the file, the token, the person and their job."""
+        with self._lock:
+            had = self._connection is not None
+            self._connection = None
+            self._sign_in = None
+            self._job_generation += 1
+        if self._accounts is not None:
+            self._accounts.delete_connection()
+        self._update(matching=None)
+        self._update_account(
+            person=None,
+            can=None,
+            app_url=None,
+            starting=False,
+            sign_in=None,
+            job=None,
+            message=message,
+        )
+        if had and message:
+            self._host.notify(
+                "warning", message, link=_SHOW_PANEL, on_link=self._show_panel_from_link
+            )
+
+    def _sign_out(self) -> None:
+        """**Sign out**: end the connection on the server, then forget it here. Worker."""
+        server = self._server
+        with self._lock:
+            signed_in = self._connection is not None
+        if server is not None and signed_in:
+            try:
+                server.sign_out()
+            except (HttpError, NetworkError):
+                # Forgotten here either way; the person can disconnect it in Pluraprint.
+                _log.info("account.sign_out_unconfirmed")
+        self._signed_out(None)
+
+    # -- User mode: the sent job (worker) -------------------------------------------------
+
+    def _follow_job(self, job_id: int) -> None:
+        with self._lock:
+            self._job_generation += 1
+            generation = self._job_generation
+        self._read_job(job_id, generation, first=True)
+
+    def _stop_following_job(self) -> None:
+        with self._lock:
+            self._job_generation += 1
+        self._update_account(job=None)
+
+    def _read_job(self, job_id: int, generation: int, *, first: bool = False) -> None:
+        with self._lock:
+            if generation != self._job_generation:
+                return
+        server = self._server
+        if server is None:
+            return
+        try:
+            job = server.job(job_id)
+        except HttpError as error:
+            if self._signed_out_by(error):
+                return
+            if error.code == "job_not_found":
+                self._stop_following_job()
+                return
+            self._read_job_later(job_id, generation, first=first)
+            return
+        except NetworkError:
+            self._read_job_later(job_id, generation, first=first)
+            return
+        shown, previous = self._show_job(job, generation)
+        if not shown:
+            return
+        self._announce(previous, job)
+        if job["next"] != "done":
+            self._read_job_later(job_id, generation)
+
+    def _read_job_later(self, job_id: int, generation: int, *, first: bool = False) -> None:
+        delay = JOB_POLL_SECONDS if self._panel_visible else JOB_POLL_HIDDEN_SECONDS
+        self._worker.submit_later(delay, lambda: self._read_job(job_id, generation, first=first))
+
+    def _show_job(self, job: Job, generation: int | None = None) -> tuple[bool, Job | None]:
+        """Show ``job``: whether it is still followed, and the job it replaces."""
+        with self._lock:
+            account = self._state.account
+            if account is None or (generation is not None and generation != self._job_generation):
+                return False, None
+            current = account.job
+            same = current is not None and current.job["jobId"] == job["jobId"]
+            previous = current.job if same and current is not None else None
+            followed = replace(current, job=job) if same and current is not None else JobState(job)
+            self._state = replace(self._state, account=replace(account, job=followed))
+        self._update()
+        return True, previous
+
+    def _announce(self, previous: Job | None, job: Job) -> None:
+        """Notify when the job reaches something the person cares about."""
+        number = f"#{job['jobId']}"
+        if previous is None:
+            text = f"Sent to Pluraprint as job {number}. {job['headline']}"
+            level: Any = "info"
+        elif job["next"] == previous["next"] and (
+            job["status"] == previous["status"] or job["status"] not in _NOTIFY_STATUSES
+        ):
+            return
+        else:
+            text = f"Job {number}: {job['headline']}"
+            level = "warning" if job["status"] in ENDED_STATUSES else "info"
+        self._host.notify(level, text, link=_SHOW_PANEL, on_link=self._show_panel_from_link)
+
+    def _send_job_to_print(self) -> None:
+        """**Send to print** on the job card."""
+        account = self._state.account
+        server = self._server
+        followed = account.job if account is not None else None
+        if server is None or followed is None or followed.sending:
+            return
+        job = followed.job
+        if job["next"] != "send":
+            return
+        self._set_job_action(job["jobId"], sending=True, message=None)
+        try:
+            sent = server.send_job(job["jobId"])
+        except HttpError as error:
+            if self._signed_out_by(error):
+                return
+            message = describe(error, kiosk=False)
+            if error.code == "job_changed":
+                try:
+                    self._show_job(server.job(job["jobId"]))
+                except (HttpError, NetworkError):
+                    _log.info("job.reread_failed")
+            self._set_job_action(job["jobId"], sending=False, message=message)
+            return
+        except NetworkError as error:
+            self._set_job_action(
+                job["jobId"], sending=False, message=f"Couldn't reach Pluraprint. {error}"
+            )
+            return
+        self._set_job_action(job["jobId"], sending=False, message=None)
+        shown, previous = self._show_job(sent)
+        if shown:
+            self._announce(previous, sent)
+
+    def _set_job_action(self, job_id: int, *, sending: bool, message: str | None) -> None:
+        with self._lock:
+            account = self._state.account
+            current = account.job if account is not None else None
+            if account is None or current is None or current.job["jobId"] != job_id:
+                return
+            followed = replace(current, sending=sending, message=message)
+            self._state = replace(self._state, account=replace(account, job=followed))
+        self._update()
+
+    def _open_job(self) -> None:
+        """**Open in Pluraprint**: the job's page, in the browser."""
+        account = self._state.account
+        if account is None or account.job is None or account.origin is None:
+            return
+        url = account.job.job["url"]
+        if same_origin_link(url, (account.origin, account.app_url)):
+            self._host.open_link(url)
+        else:
+            _log.warning("job.link_refused")
 
     # -- Desktop --------------------------------------------------------------------------
 
@@ -892,20 +1468,19 @@ class App:
         with self._lock:
             self._sync_pending = False
         store, server = self._store, self._server
-        if store is None or server is None or self._state.session is None:
+        if store is None or server is None or not self._can_sync():
             return
         self._update(sync=replace(self._state.sync, status="syncing"))
         try:
-            launch = self._state.launch
             # An Orca that Desktop didn't set up may not have the stock profiles presets inherit.
-            rendering = "flattened" if launch is not None and launch.mode == "connected" else None
+            rendering = "flattened" if self._state.account is not None else None
             answer = server.bundle(self._etag, self._state.orca_version, rendering)
             if answer.bundle is not None:
                 bundle = answer.bundle
                 if bundle.get("protocol") != PROTOCOL:
                     raise _SyncError(
                         "This Pluraprint server needs a newer Pluraprint plugin. "
-                        "Update Pluraprint Desktop."
+                        + self._update_hint
                     )
                 previous = self._state.manifest
                 try:
@@ -918,7 +1493,7 @@ class App:
                 except (KeyError, TypeError, ValueError):
                     _log.exception("bundle.render_failed")
                     raise _SyncError(
-                        "Pluraprint sent presets this plugin can't read. Update Pluraprint Desktop."
+                        f"Pluraprint sent presets this plugin can't read. {self._update_hint}"
                     ) from None
                 store.write(rendered)
                 try:
@@ -933,8 +1508,13 @@ class App:
         except (_SyncError, HttpError, NetworkError) as error:
             self._sync_failures += 1
             retry = min(2.0**self._sync_failures, MAX_BACKOFF_SECONDS * 4)
+            if isinstance(error, HttpError) and self._signed_out_by(error):
+                self._update(sync=replace(self._state.sync, status="waiting"))
+                return
             if isinstance(error, HttpError):
-                message = describe(error, self._state.orca_version)
+                message = describe(
+                    error, self._state.orca_version, kiosk=self._state.account is None
+                )
                 if error.code == "print_settings_unavailable":
                     retry = min(max(error.retry_after or SETTINGS_RETRY_SECONDS, 1.0), 600.0)
                 elif error.code == "orca_version_unsupported":
@@ -966,7 +1546,8 @@ class App:
 
     def _schedule_matching(self) -> None:
         state = self._state
-        if self._server is None or state.manifest is None or state.problems():
+        signed_out = state.account is not None and not state.account.signed_in
+        if self._server is None or state.manifest is None or signed_out or state.problems():
             with self._lock:
                 self._matching_key = None
             if state.matching is not None:
@@ -989,7 +1570,11 @@ class App:
             return
         try:
             matching = server.matching(request)
-        except (HttpError, NetworkError):
+        except HttpError as error:
+            self._signed_out_by(error)
+            _log.info("matching.unavailable")
+            matching = None
+        except NetworkError:
             _log.info("matching.unavailable")
             matching = None
         if key == self._matching_key:
@@ -1009,6 +1594,8 @@ class App:
         self._render()
 
     def _tab_connection(self, state: State) -> Connection:
+        if state.account is not None:
+            return Connection(None, None, "unavailable", _TAB_IN_USER_MODE)
         if state.launch is None:
             return Connection(
                 None, None, "unavailable", state.launch_error or "Open OrcaSlicer from Pluraprint."
@@ -1042,6 +1629,17 @@ class _SyncError(Exception):
     pass
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _PendingSignIn:
+    """A sign-in being approved: the verifier stays here, in memory only."""
+
+    id: str
+    verifier: Verifier
+    origin: str
+    poll_seconds: float
+    expires_at: float
+
+
 class _CancelledError(Exception):
     """Orca cancelled the Print or Send whose project is uploading."""
 
@@ -1056,6 +1654,10 @@ def _refusal(found: list[Blocker]) -> str:
     return "Pluraprint isn't ready to send yet."
 
 
+def _host_of(origin: str) -> str:
+    return origin.split("://", 1)[-1]
+
+
 def _busy_delay(retry_after: float | None) -> float:
     """How long to wait before uploading again after ``busy``: as asked, within bounds."""
     if retry_after is None:
@@ -1067,8 +1669,10 @@ def _run_detached(task: Callable[[], None]) -> None:
     threading.Thread(target=task, name="pluraprint-panel", daemon=True).start()
 
 
-def _default_server(launch: Launch, token: Callable[[bool], str]) -> ServerClient:
-    return ServerClient(launch.origin, token, HttpClient(ssl_context=create_ssl_context()))
+def _default_server(origin: str, token: Callable[[bool], str], refreshable: bool) -> ServerClient:
+    return ServerClient(
+        origin, token, HttpClient(ssl_context=create_ssl_context()), refreshable=refreshable
+    )
 
 
 def _matching_key(request: MatchingRequest) -> tuple[Any, ...]:

@@ -68,21 +68,24 @@ uv run poe build
 PLURAPRINT_DEV_ORCA_PLUGIN="$PWD/dist" bun run --cwd ../pluraprint/apps/desktop tauri dev
 ```
 
-Pair Desktop with a development server whose station template turns on connected OrcaSlicer,
-then use **Install plugin** in Desktop's Settings › Slicer › OrcaSlicer. After each build,
+Pair Desktop with a development server: a kiosk needs a station template that turns on
+OrcaSlicer; a person's own computer needs only **OrcaSlicer on people's own computers**, on by
+default, and runs User mode. Use **Install plugin** in Desktop's Settings › Slicer › OrcaSlicer. After each build,
 **Update plugin** installs it again. Installed Desktop builds ignore the variable.
 
 ### Without Desktop
 
-Without Desktop, you can point the plugin at a launch file of your own:
+Without a launch file the plugin runs User mode, which needs only a Pluraprint server:
 
 1. Build with `uv run poe build`.
-2. Write a launch file (see `Launch` in the schema) naming your Pluraprint server and a local
-   channel. A stub channel is enough to see the panel; sending needs a real Desktop and server.
-3. Start OrcaSlicer with `PLURAPRINT_ORCA_LAUNCH` set to that file's path.
-4. Install `dist/pluraprint.whl` from Orca's Plugins window and grant threading and network
+2. Install `dist/pluraprint.whl` from Orca's Plugins window and grant threading and network
    access when asked. Orca asks only on its UI thread; see
    [Desktop integration](desktop-integration.md) for the grants Desktop writes ahead of time.
+3. Show the panel from Orca's plugin menu, enter the server's `https` address and sign in.
+
+To try Kiosk mode without Desktop, start OrcaSlicer with `PLURAPRINT_ORCA_LAUNCH` naming a
+`managed` launch file of your own (see `Launch` in the schema). A stub channel is enough to see
+the panel; sending needs a real Desktop and server.
 
 After installing a new build, remove the plugin's `__whl_extracted__/pluraprint_orcaslicer`
 folder or Orca keeps running the previous one.
