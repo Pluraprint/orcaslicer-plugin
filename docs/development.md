@@ -14,7 +14,7 @@ uv sync
 | `uv run poe check` | Lint, format check, strict pyright and pytest |
 | `uv run poe fix` | `ruff check --fix` and `ruff format` |
 | `uv run poe test` | pytest; add `--cov` for a coverage report |
-| `uv run poe build` | Builds the wheel, verifies it and writes `dist/pluraprint.whl` with its SHA-256 |
+| `uv run poe build` | Builds the wheel, verifies it and writes `dist/pluraprint.whl`, its SHA-256 and `dist/pluraprint-plugin.json` |
 | `uv run poe contracts` | Regenerates `contracts.py` from `schemas/protocol-1.json` |
 | `uv run poe vendor` | Re-vendors pinned runtime packages into `_vendor/` |
 
@@ -51,7 +51,28 @@ installed as `pluraprint.whl`. Pluraprint's process presets reference the slicin
 refuses a wheel with declared dependencies, more than one top-level package, compiled caches or a
 missing panel file.
 
+`dist/pluraprint-plugin.json` describes the build as Pluraprint's engine manifest names a
+plugin: its version (SemVer, so `0.2.0.dev0` is `0.2.0-dev0`), the OrcaSlicer versions in
+`QUALIFIED_ORCA_VERSIONS`, and the wheel's SHA-256 and size.
+
 ## Trying it in OrcaSlicer
+
+### With Pluraprint Desktop
+
+A development build of Desktop (`bun run --cwd apps/desktop tauri dev` in the Pluraprint
+repository) installs a local build instead of the release's plugin when
+`PLURAPRINT_DEV_ORCA_PLUGIN` names this repository's `dist/` folder:
+
+```bash
+uv run poe build
+PLURAPRINT_DEV_ORCA_PLUGIN="$PWD/dist" bun run --cwd ../pluraprint/apps/desktop tauri dev
+```
+
+Pair Desktop with a development server whose station template turns on connected OrcaSlicer,
+then use **Install plugin** in Desktop's Settings › Slicer › OrcaSlicer. After each build,
+**Update plugin** installs it again. Installed Desktop builds ignore the variable.
+
+### Without Desktop
 
 Without Desktop, you can point the plugin at a launch file of your own:
 

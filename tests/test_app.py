@@ -584,7 +584,10 @@ def test_send_exports_uploads_and_follows_to_ready(
     (uploaded, declaration) = server.uploaded[0]
     assert schema_errors("ProjectDeclaration", declaration) == []
     assert declaration["projectSha256"] == hashlib.sha256(uploaded).hexdigest()
-    assert declaration.get("person", {}).get("userId") == "3f1c2a8e-5b7d-4e2f-9a61-0c8d4b2e7f19"
+    # Named whenever someone identified; left out only when nobody has.
+    person = declaration.get("person")
+    assert person is not None
+    assert person["userId"] == "3f1c2a8e-5b7d-4e2f-9a61-0c8d4b2e7f19"
     assert declaration["editedFromJobId"] is None
     assert connected.outbox == []
     progress = [m["send"]["progress"] for m in connected.panel.messages if m["type"] == "state"]
