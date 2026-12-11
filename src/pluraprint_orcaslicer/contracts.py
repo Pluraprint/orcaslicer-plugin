@@ -267,6 +267,82 @@ class ProjectStatus(TypedDict):
     retryAfterSeconds: int | None
 
 
+class SignInStart(TypedDict):
+    challenge: str
+    deviceName: str
+    pluginVersion: str
+    orcaVersion: str
+
+
+class SignIn(TypedDict):
+    id: str
+    userCode: str
+    approveUrl: str
+    expiresAt: str
+    pollSeconds: int
+
+
+class ConnectionRedeem(TypedDict):
+    verifier: str
+
+
+class PersonIdentity(TypedDict):
+    userId: str
+    name: str
+    email: str | None
+
+
+class ConnectionToken(TypedDict):
+    token: str
+    expiresAt: str
+    person: PersonIdentity
+
+
+class PersonCan(TypedDict):
+    send: bool
+    sendToPrint: bool
+
+
+class PersonSession(TypedDict):
+    person: PersonIdentity
+    appUrl: str
+    expiresAt: str
+    can: PersonCan
+
+
+class JobMaterial(TypedDict):
+    slot: int
+    name: str
+    color: str | None
+
+
+class JobCost(TypedDict):
+    amount: float
+    currency: str
+
+
+class JobStep(TypedDict):
+    label: str
+    state: Literal["done", "current", "waiting", "skipped"]
+    detail: str | None
+
+
+class Job(TypedDict):
+    jobId: int
+    name: str
+    status: str
+    printerModel: str | None
+    materials: list[JobMaterial]
+    durationSeconds: float | None
+    materialGrams: float | None
+    cost: JobCost | None
+    headline: str
+    steps: list[JobStep]
+    next: Literal["send", "open", "station", "wait", "done"]
+    message: str
+    url: str
+
+
 class Error(TypedDict):
     code: str
     error: str
