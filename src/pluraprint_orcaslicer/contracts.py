@@ -234,7 +234,7 @@ class ProjectDeclaration(TypedDict):
     filaments: list[FilamentSlot]
     tweaks: list[Tweak]
     plates: list[int] | None
-    person: DeclaredPerson
+    person: NotRequired[DeclaredPerson]
     requestId: str | None
     editedFromJobId: int | None
 
