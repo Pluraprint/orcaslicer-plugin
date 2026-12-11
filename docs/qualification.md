@@ -2,7 +2,8 @@
 
 The plugin refuses OrcaSlicer versions it has not been qualified on (`QUALIFIED_ORCA_VERSIONS` in
 `constants.py`). Qualifying a version means running this checklist on Windows x64 and macOS ARM64
-with a real Pluraprint server and Desktop, then adding the version.
+with a real Pluraprint server and Desktop, then adding the version. The [User mode](#user-mode)
+section runs on a computer with no kiosk setup; the rest is a kiosk's.
 
 Record each run (versions, platform, date, result per step) in the pull request that adds the
 version.
@@ -26,10 +27,50 @@ version.
       filed it under the plugin).
 - [ ] After replacing the wheel and removing `__whl_extracted__/pluraprint_orcaslicer`, Orca runs
       the new version (the panel footer shows it).
-- [ ] With no launch file, the panel says to open OrcaSlicer from Pluraprint and nothing else
-      happens.
+- [ ] With no launch file, the panel asks for the Pluraprint address and nothing reaches the
+      network until the person signs in.
 - [ ] The panel follows Orca's light and dark themes, and its Content Security Policy blocks a
       test `fetch()` from the page.
+
+## User mode
+
+On OrcaSlicer 2.5.3, installed once from Orca's Plugins window with no launch file, and once by
+Desktop as a connected install (launch file without a channel). Use a test server with
+**OrcaSlicer on people's own computers** on, and two people: one whose role may send to print
+from OrcaSlicer, and one whose role finishes at a station.
+
+- [ ] Sign in: entering `print.example.edu` (no scheme) opens the browser on the approval page,
+      and the panel and bar show the same code as the page. Approving signs the panel in within
+      a few seconds, names the person, and syncs presets. `http://` addresses are refused.
+- [ ] A first sign-in to a new address works, or Orca asks for network access; note which, and
+      whether a restart was needed.
+- [ ] `pluraprint-connection.json` in the plugin's storage folder is readable only by the user
+      (`ls -l` on macOS; the file's ACL on Windows) and holds no copy of the token anywhere else
+      (Orca's log, the panel's page).
+- [ ] Declining the sign-in, letting it expire and **Cancel** each end it with the right sentence,
+      and a new sign-in works afterwards.
+- [ ] Send: **Send to Pluraprint** and Orca's **Print** through the printer agent both send as
+      the signed-in person; the job in Pluraprint has them as its owner. No tab, job window or
+      station page opens; the job card appears with swatches, estimate, cost and steps, in light
+      and dark themes, in the full layout and the bar.
+- [ ] Send to print: for the person allowed to, the card's **Send to print** queues the job, the
+      card updates and a notification says it is queued.
+- [ ] Finish at a station: for the person whose role sends only at a station, the card says to
+      finish at a station; the job is there to approve, set up and queue in person. A job that
+      needs a decision offers **Open in Pluraprint**, which opens its Prepare in the browser.
+- [ ] Approving or rejecting the job in Pluraprint updates the card within about 10 seconds with
+      the panel shown, and within about a minute with it hidden, with a notification.
+- [ ] Material limits: a non-Pluraprint filament, or a project setting outside its limit, keeps
+      **Send to Pluraprint** disabled with the reason, as on a kiosk.
+- [ ] Sign out: the connection disappears from the person's connections in Pluraprint, the file
+      is deleted, and the address is remembered for the next sign-in.
+- [ ] A revoked connection: disconnecting this computer in Pluraprint signs the panel out at its
+      next request with "Your Pluraprint sign-in has ended" and a notification.
+- [ ] The setting turned off: with **OrcaSlicer on people's own computers** off, the panel signs
+      out with the administrator sentence, and signing in is refused the same way.
+- [ ] Restarting OrcaSlicer keeps the person signed in without the browser.
+- [ ] Orca's Device (Web) tab for a Pluraprint printer shows no station pages, and the Pluraprint
+      tab explains that station pages are on kiosks.
 
 ## Pluraprint tab
 
@@ -133,8 +174,8 @@ With `"use_printer_agents": true` in `OrcaSlicer.conf`:
 - [ ] **Print** with nobody identified, at a station that lets anyone upload and slice: the job
       is sent with no person and its window opens, where the person identifies to prepare it.
 - [ ] **Print** with nobody identified, at a station that wants people identified: a notification
-      asks to identify in Pluraprint Desktop, Desktop comes to the front with its identification
-      (beside a person's own OrcaSlicer too), and once someone identifies the print goes ahead and
+      asks to identify in Pluraprint Desktop, Desktop comes to the front with its identification,
+      and once someone identifies the print goes ahead and
       OrcaSlicer comes back to the front. Nobody identifying within three minutes fails Orca's
       job with a sentence. The next Print asks before exporting.
 - [ ] The Device (Web) tab of a Pluraprint printer shows the station's pages once the Pluraprint

@@ -1,7 +1,7 @@
 # Architecture
 
-The plugin is a small controller between three parties: OrcaSlicer, Pluraprint Desktop on the
-same computer, and the Pluraprint server.
+The plugin is a small controller between OrcaSlicer, the Pluraprint server and, on a kiosk,
+Pluraprint Desktop on the same computer.
 
 ```text
  OrcaSlicer ─────────────── plugin ─────────────── Pluraprint server
@@ -15,6 +15,85 @@ same computer, and the Pluraprint server.
                      POST /v1/person/clear, /v1/person/request
 ```
 
+## Modes
+
+The launch file decides the mode once, at start (`App.start`):
+
+| | Kiosk mode | User mode |
+| --- | --- | --- |
+| When | Desktop's launch file says `managed` | Anything else: no launch file, a `connected` one, or one that can't be read |
+| Who sends | The person Desktop identifies, or nobody (the station's template decides) | The person signed in, named by their connection token |
+| Server token | The station's, short-lived, renewed through Desktop's session | The person's connection token, stored by the plugin |
+| Presets | As the server renders them | `rendering=flattened`, since Desktop may not have set Orca up |
+| After a send | The Pluraprint tab and a job window show the job's Prepare | A job card in the panel follows the job |
+| Desktop channel, tab, job window, identification | Yes | Never |
+
+Both modes keep the preset checks, the slicing check and the project-setting limits, and the
+server enforces them again. In User mode a declaration carries no person and `editedFromJobId`
+is null: the token says who sends. `State.account` is set only in User mode, and `blockers()` and
+`view()` branch on it.
+
+## User mode
+
+### Signing in
+
+The person enters their Pluraprint address once. `account.normalize_address` keeps only
+`https://host[:port]`, refuses plain HTTP and user names, and the address is remembered in
+`pluraprint-address.json`. A `connected` launch file's `instance.origin` suggests it.
+
+**Sign in** starts a browser sign-in with PKCE (RFC 7636), on the worker:
+
+1. A random 64-character verifier (`secrets`) stays in memory. `POST …/orca/connections` carries
+   only its base64url SHA-256 as `challenge`, with the computer's name (`deviceName`, at most 80
+   characters), the plugin's and Orca's versions. No token.
+2. The panel shows the answer's `userCode` large, and the system browser opens `approveUrl`
+   (`Host.open_link`) on Pluraprint's address or another `https` page. The person checks the code
+   and approves. **Open the page again** and **Cancel** stay available.
+3. The worker posts the verifier to `…/connections/{id}/token` every `pollSeconds`, longer when
+   `sign_in_pending` carries a `Retry-After`, until it gets the token, the sign-in is denied or
+   expires (`sign_in_denied`, `sign_in_expired`, `sign_in_invalid`), or `expiresAt` passes.
+4. `GET …/orca/me` learns `can.send` and `can.sendToPrint`, then presets sync and printers match.
+   It is asked again every ten minutes and right before every send.
+
+### Storage
+
+The token, when it ends, the person and the address it belongs to are kept in
+`pluraprint-connection.json` in the plugin's storage folder. `AccountStore` writes it to a new
+file created owner-only (0600) and renames it into place, so it is never partly written or
+briefly readable by others. A connection is used only for the address it was issued for. The
+token never enters `State`, the panel's view model, logs or `repr()`; the page never sees it.
+
+A kiosk's token is renewed through Desktop. A person's is not (`ServerClient(refreshable=False)`):
+`401 token_*` or `403 personal_disabled` from any request signs out here, deletes the file and
+shows why, with a notification. **Sign out** sends `DELETE …/connections/current`, then deletes
+the file whether or not the server answered.
+
+### Following the job
+
+When the project is ready, the worker reads `GET …/orca/jobs/{id}` and the panel shows a job card:
+name, printer model, material swatches, print time, grams, cost, headline and the print rules'
+steps. Its action follows the job's `next`:
+
+| `next` | The card offers |
+| --- | --- |
+| `send` | **Send to print**: `POST …/jobs/{id}/send`, then the job as it is afterwards. Disabled when `can.sendToPrint` is false |
+| `open` | **Open in Pluraprint**: the job's `url` in the browser, only on Pluraprint's address or its `appUrl` |
+| `station` | "Finish at a Pluraprint station" |
+| `wait`, `done` | Status only |
+
+The worker reads the job every 10 seconds while the panel is shown and every minute while it is
+hidden, until `next` is `done`; **Done** stops following it. A notification follows the first
+read and any change of `next`, or a status of queued, awaiting approval or an ending one.
+`job_changed` reads the job again; `job_unavailable` shows the server's sentence on the card.
+
+### Network grants
+
+The plugin asks Orca for network access when it loads (`_network_grants` in `plugin.py`): the
+launch file's server, and the remembered address. An address entered for the first time is
+asked for at the next start, unless Desktop wrote the grant ahead of time. Whether Orca 2.5.3
+lets the first sign-in reach a new address before that restart is on the
+[qualification](qualification.md#user-mode) checklist.
+
 Every request and response is typed by `schemas/protocol-1.json`, exported from Pluraprint, and
 `contracts.py` is generated from it.
 
@@ -25,7 +104,8 @@ Every request and response is typed by `schemas/protocol-1.json`, exported from 
 | `plugin.py` | What Orca loads: the package class, the panel, the tab, the slicing check and the printer agent. The only module that imports `orca`, with `orca_host.py` |
 | `agent.py` | `PluraprintAgent`: the printer agent's virtual printer and its hand-off of Orca's Print and Send to the app (experimental) |
 | `orca_host.py` | `OrcaHost`, the one implementation of the `Host` protocol (`host.py`) on Orca's API |
-| `app.py` | `App`: the state machine. Starts the channel loop, syncs presets, sends projects, renders the panel |
+| `app.py` | `App`: the state machine. Chooses the mode, starts the channel loop (kiosk) or signs in (User mode), syncs presets, sends projects, follows the job, renders the panel |
+| `account.py` | User mode's address, PKCE verifier and connection file |
 | `state.py` | Immutable `State`, `blockers()` (why Send is disabled) and `view()` (the panel's view model) |
 | `bundle.py`, `manifest.py` | Render a server bundle into Orca preset files; swap them into place; remember what each preset is |
 | `selection.py`, `origins.py`, `check.py` | Read what is selected in Orca, find the Pluraprint preset each comes from and what the project changes, and decide what Pluraprint would refuse |
@@ -107,6 +187,8 @@ asks Orca to reload the bundle. The manifest (what each preset is, its limits an
 saved in the plugin's storage folder so the slicing check and panel work while offline.
 
 ## The Pluraprint tab and the job window
+
+Kiosk mode only. In User mode the tab explains that station pages are on kiosks.
 
 Two places show Pluraprint's station pages: the **Pluraprint** tab after Orca's own, and a job
 window that opens when a send has made a job. Each is a `StationView` with its own launcher
