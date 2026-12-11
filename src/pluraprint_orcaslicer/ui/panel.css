@@ -428,6 +428,362 @@ button:focus-visible {
   color: var(--info);
 }
 
+/* User mode: the account
+   Orca's teal stays for the one primary action and for focus; everything else is neutral. */
+
+.account {
+  display: grid;
+  gap: 8px;
+}
+
+.account-panel {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.account-title {
+  font-weight: 650;
+  font-size: 14px;
+}
+
+.account-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.account-hint strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.account .link,
+.job-card .link,
+.bar-account .link {
+  justify-self: start;
+  color: var(--fg);
+}
+
+.account-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.account-message {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+
+.field-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.field-row {
+  display: flex;
+  gap: 6px;
+}
+
+.field {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.field::placeholder {
+  color: var(--muted);
+}
+
+.field:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+
+.primary.compact {
+  width: auto;
+  min-height: 32px;
+  padding: 5px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* The sign-in code: large, spaced and easy to compare with the browser's. */
+.code {
+  justify-self: start;
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  font: 650 22px/1.2 ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
+}
+
+.code.code-small {
+  padding: 2px 8px;
+  font-size: 14px;
+}
+
+.signed-in .avatar {
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+}
+
+/* User mode: the sent job */
+
+.job-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--card-tone, var(--border));
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--fg);
+}
+
+/* The tone colors the card's edge and headline, not its background. */
+.job-card.tone-ok {
+  --card-tone: var(--ok);
+}
+.job-card.tone-warning {
+  --card-tone: var(--warning);
+}
+.job-card.tone-critical {
+  --card-tone: var(--critical);
+}
+.job-card.tone-info {
+  --card-tone: var(--info);
+}
+.job-card.tone-neutral {
+  --card-tone: var(--muted);
+}
+.job-card[class*="tone-"] {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.job-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.job-card-heading {
+  min-width: 0;
+}
+
+.job-card-number {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.job-card-title {
+  margin: 1px 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-card-headline {
+  margin: 0;
+  color: var(--card-tone, var(--fg));
+  font-weight: 600;
+}
+
+.job-card.tone-neutral .job-card-headline {
+  color: var(--fg);
+}
+
+.icon-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.icon-button:hover {
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.icon-button svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.materials {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.material {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.material-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swatch.unknown {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--surface),
+    var(--surface) 2px,
+    var(--border) 2px,
+    var(--border) 4px
+  );
+}
+
+/* The print rules' steps, as a short vertical timeline. */
+.steps {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  position: relative;
+  display: flex;
+  gap: 9px;
+  padding-bottom: 8px;
+}
+
+.step:last-child {
+  padding-bottom: 0;
+}
+
+.step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 12px;
+  bottom: -1px;
+  width: 1px;
+  background: var(--border);
+}
+
+.step-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-top: 4px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+}
+
+.step-done .step-dot {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+
+.step-current .step-dot {
+  border-color: var(--fg);
+  background: var(--fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 15%, transparent);
+}
+
+.step-skipped .step-label {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.step-waiting .step-label {
+  color: var(--muted);
+}
+
+.step-current .step-label {
+  font-weight: 600;
+}
+
+.step-text {
+  display: grid;
+  min-width: 0;
+}
+
+.step-detail {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.job-card-message {
+  margin: 0;
+}
+
+.job-card-error {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  background: var(--critical-bg);
+  color: var(--critical);
+}
+
+.station-note {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  color: var(--fg);
+  font-weight: 600;
+  text-align: center;
+}
+
+.primary[aria-busy="true"] {
+  cursor: progress;
+}
+
 /* Footer */
 
 .footer {
@@ -602,6 +958,25 @@ button:focus-visible {
 .bar-progress.indeterminate .progress-bar {
   width: 35%;
   animation: slide 1.2s ease-in-out infinite;
+}
+
+.bar-account {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.bar-account .field {
+  width: 240px;
+  flex: 0 1 240px;
+}
+
+.bar-code-label {
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 /* A narrow floating bar keeps the person, the line and Send; the full layout shows the job. */

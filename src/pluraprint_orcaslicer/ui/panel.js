@@ -1,11 +1,16 @@
 // Renders the view model the plugin posts ({ type: "state" }) twice, as the full layout and as
 // the compact bar (CSS shows one by the panel's size), and posts intents back: ready, refresh,
-// handoff, send, clearPerson, dismiss and retrySync. Text is always set with textContent;
-// nothing from the plugin is parsed as HTML.
+// handoff, send, clearPerson, dismiss and retrySync; in User mode also signIn (with the address
+// typed), cancelSignIn, openApproval, signOut, sendToPrint and openJob. Text is always set with
+// textContent; nothing from the plugin is parsed as HTML, and the page never sees a token.
 (function () {
   "use strict";
 
   var REFRESH_MS = 2000;
+  // Blockers the account section explains itself.
+  var ACCOUNT_BLOCKERS = { address_needed: true, not_signed_in: true, signing_in: true };
+  // The person chose "Use another address" while signed out.
+  var changingAddress = false;
   var ICONS = {
     ok: "M3.5 8.5l3 3 6-7",
     critical: "M8 4.5v4.5M8 11.5v.01",
@@ -16,9 +21,15 @@
     return document.getElementById(id);
   }
 
-  function post(type) {
+  function post(type, extra) {
     if (window.orca && typeof window.orca.postMessage === "function") {
-      window.orca.postMessage({ type: type });
+      var message = { type: type };
+      if (extra) {
+        Object.keys(extra).forEach(function (key) {
+          message[key] = extra[key];
+        });
+      }
+      window.orca.postMessage(message);
     }
   }
 
@@ -128,8 +139,11 @@
   }
 
   function renderBlockers(blockers, notice) {
-    // A notice already explains a blocker that stops everything.
-    var shown = notice ? blockers.slice(1) : blockers;
+    // A notice already explains a blocker that stops everything, and the account section
+    // explains signing in.
+    var shown = (notice ? blockers.slice(1) : blockers).filter(function (blocker) {
+      return !ACCOUNT_BLOCKERS[blocker.code];
+    });
     var section = byId("blockers");
     section.hidden = shown.length === 0;
     var list = byId("blocker-list");
@@ -174,6 +188,126 @@
       hint.textContent = send.result.hint || "";
       hint.hidden = !send.result.hint;
     }
+  }
+
+  // -- User mode: the account ----------------------------------------------------------------
+
+  function showOnly(ids, shown) {
+    ids.forEach(function (id) {
+      byId(id).hidden = id !== shown;
+    });
+  }
+
+  function setInput(id, value) {
+    var input = byId(id);
+    if (document.activeElement !== input && !input.value) input.value = value || "";
+  }
+
+  function renderAccount(account) {
+    var section = byId("account");
+    section.hidden = !account;
+    if (!account) return;
+    if (account.status === "signedIn" || account.status === "starting") changingAddress = false;
+    var status = account.status === "signedOut" && changingAddress ? "address" : account.status;
+    var panels = {
+      address: "address-form",
+      signedOut: "signed-out",
+      starting: "starting",
+      approving: "approving",
+      signedIn: "signed-in",
+    };
+    showOnly(["address-form", "signed-out", "starting", "approving", "signed-in"], panels[status]);
+    setInput("address", account.host);
+    byId("address-cancel").hidden = !(changingAddress && account.origin);
+    byId("signed-out-host").textContent = account.host || "";
+    byId("code").textContent = account.code || "";
+    if (account.person) {
+      byId("account-avatar").textContent = account.person.initial;
+      byId("account-name").textContent = account.person.name;
+      byId("account-name").title = account.person.email || account.person.name;
+      byId("account-host").textContent = "Signed in to " + (account.host || "Pluraprint");
+    }
+    var message = byId("account-message");
+    message.hidden = !account.message;
+    if (account.message) {
+      setTone(message, "account-message", account.message.tone);
+      message.textContent = account.message.text;
+    }
+  }
+
+  // -- User mode: the sent job ---------------------------------------------------------------
+
+  function renderJobCard(card) {
+    var section = byId("job-card");
+    section.hidden = !card;
+    if (!card) return;
+    setTone(section, "job-card", card.tone);
+    byId("job-card-number").textContent = "Job " + card.number;
+    byId("job-card-title").textContent = card.title;
+    byId("job-card-title").title = card.title;
+    byId("job-card-headline").textContent = card.headline;
+
+    var materials = byId("job-card-materials");
+    materials.replaceChildren();
+    materials.hidden = card.materials.length === 0;
+    card.materials.forEach(function (material) {
+      var item = element("li", "material");
+      var swatch = element("span", "swatch" + (material.color ? "" : " unknown"));
+      if (material.color) swatch.style.background = material.color;
+      swatch.setAttribute("aria-hidden", "true");
+      item.appendChild(swatch);
+      var name = element("span", "material-name", material.name);
+      name.title = card.materials.length > 1 ? "Slot " + material.slot + ": " + material.name : material.name;
+      item.appendChild(name);
+      materials.appendChild(item);
+    });
+
+    var facts = byId("job-card-facts");
+    facts.replaceChildren();
+    card.facts.forEach(function (fact) {
+      facts.appendChild(element("dt", null, fact.label));
+      facts.appendChild(element("dd", null, fact.value));
+    });
+
+    var steps = byId("job-card-steps");
+    steps.replaceChildren();
+    steps.hidden = card.steps.length === 0;
+    card.steps.forEach(function (step) {
+      var item = element("li", "step step-" + step.state);
+      if (step.state === "current") item.setAttribute("aria-current", "step");
+      item.appendChild(element("span", "step-dot"));
+      var text = element("div", "step-text");
+      var label = element("span", "step-label", step.label);
+      text.appendChild(label);
+      text.appendChild(element("span", "visually-hidden", ", " + step.stateLabel));
+      if (step.detail) text.appendChild(element("span", "step-detail", step.detail));
+      item.appendChild(text);
+      steps.appendChild(item);
+    });
+
+    var message = byId("job-card-message");
+    message.textContent = card.message || "";
+    message.hidden = !card.message;
+    var error = byId("job-card-error");
+    error.textContent = card.error || "";
+    error.hidden = !card.error;
+
+    var action = card.action;
+    var button = byId("job-action");
+    var station = byId("job-station");
+    button.hidden = !action || action.kind === "station";
+    station.hidden = !action || action.kind !== "station";
+    if (action && action.kind === "station") station.textContent = action.label;
+    if (action && action.kind !== "station") {
+      button.textContent = action.label;
+      button.disabled = !action.enabled;
+      button.setAttribute("aria-busy", action.busy ? "true" : "false");
+      button.dataset.kind = action.kind;
+    }
+  }
+
+  function jobAction(button) {
+    post(button.dataset.kind === "open" ? "openJob" : "sendToPrint");
   }
 
   function renderFooter(state) {
@@ -249,13 +383,41 @@
     }
   }
 
+  function renderBarAccount(state) {
+    var account = state.account;
+    var status = account ? account.status : null;
+    if (status === "signedOut" && changingAddress) status = "address";
+    byId("bar-address-form").hidden = status !== "address";
+    byId("bar-approving").hidden = status !== "approving" && status !== "starting";
+    byId("bar-signed-out").hidden = status !== "signedOut";
+    if (account) {
+      setInput("bar-address", account.host);
+      byId("bar-code").textContent = account.code || "…";
+    }
+    // Who is signed in, where a kiosk shows who is identified.
+    if (status === "signedIn" && account.person) {
+      var node = byId("bar-person");
+      node.hidden = false;
+      node.classList.remove("anonymous");
+      byId("bar-person-name").textContent = account.person.name;
+      byId("bar-person-name").title = "Signed in to " + (account.host || "Pluraprint");
+      byId("bar-clear-person").hidden = true;
+    }
+  }
+
   function renderBarSend(state) {
     var send = state.send;
     var busy = send.phase === "identifying" || send.phase === "exporting" || send.phase === "uploading" || send.phase === "slicing";
     var result = send.result;
+    var card = state.jobCard;
+    var signedOut = state.account && state.account.status !== "signedIn";
 
     var line = byId("bar-line");
-    var summary = result ? { tone: "ok", text: result.line } : state.summary;
+    var summary = card
+      ? { tone: card.tone, text: card.line }
+      : result
+        ? { tone: "ok", text: result.line }
+        : state.summary;
     line.textContent = summary ? summary.text : "";
     line.title = summary ? summary.text : "";
     setTone(line, "bar-line", summary ? summary.tone : null);
@@ -269,11 +431,22 @@
     progress.classList.toggle("indeterminate", busy && send.progress === null);
     byId("bar-progress-bar").style.width =
       send.progress === null ? "" : Math.round(send.progress * 100) + "%";
-    byId("bar-dismiss").hidden = !result;
+    button.hidden = Boolean(signedOut || card);
+    byId("bar-dismiss").hidden = !result && !card;
+
+    var action = card && card.action && card.action.kind !== "station" ? card.action : null;
+    var jobButton = byId("bar-job-action");
+    jobButton.hidden = !action;
+    if (action) {
+      jobButton.textContent = action.label;
+      jobButton.disabled = !action.enabled;
+      jobButton.dataset.kind = action.kind;
+    }
   }
 
   function renderBar(state) {
     renderBarPerson(state.person);
+    renderBarAccount(state);
     renderBarJob(state.job);
     renderBarSend(state);
   }
@@ -282,10 +455,13 @@
     renderBar(state);
     renderHeader(state.header);
     renderNotice(state.notice);
+    renderAccount(state.account);
     renderPerson(state.person);
     renderJob(state.job);
     renderBlockers(state.blockers, state.notice);
+    byId("send-section").hidden = Boolean(state.account && state.account.status !== "signedIn");
     renderSend(state.send, state.blockers);
+    renderJobCard(state.jobCard);
     renderEditing(state.editing);
     renderFooter(state);
   }
@@ -328,6 +504,49 @@
   });
   byId("retry-sync").addEventListener("click", function () {
     post("retrySync");
+  });
+
+  // User mode.
+  function signInWith(inputId) {
+    return function (event) {
+      event.preventDefault();
+      var address = byId(inputId).value.trim();
+      post("signIn", address ? { address: address } : null);
+    };
+  }
+  byId("address-form").addEventListener("submit", signInWith("address"));
+  byId("bar-address-form").addEventListener("submit", signInWith("bar-address"));
+  byId("change-address").addEventListener("click", function () {
+    changingAddress = true;
+    byId("address-form").hidden = false;
+    byId("signed-out").hidden = true;
+    byId("address-cancel").hidden = false;
+    byId("address").select();
+    byId("address").focus();
+  });
+  byId("address-cancel").addEventListener("click", function () {
+    changingAddress = false;
+    byId("address-form").hidden = true;
+    byId("signed-out").hidden = false;
+    byId("sign-in").focus();
+  });
+  [
+    ["sign-in", "signIn"],
+    ["bar-sign-in", "signIn"],
+    ["cancel-sign-in", "cancelSignIn"],
+    ["bar-cancel-sign-in", "cancelSignIn"],
+    ["open-approval", "openApproval"],
+    ["sign-out", "signOut"],
+    ["job-dismiss", "dismiss"],
+  ].forEach(function (pair) {
+    byId(pair[0]).addEventListener("click", function () {
+      post(pair[1]);
+    });
+  });
+  ["job-action", "bar-job-action"].forEach(function (id) {
+    byId(id).addEventListener("click", function () {
+      jobAction(byId(id));
+    });
   });
 
   connect(0);

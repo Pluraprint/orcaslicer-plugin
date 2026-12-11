@@ -32,7 +32,7 @@ from pluraprint_orcaslicer.contracts import (
 from pluraprint_orcaslicer.http import HttpError, NetworkError
 from pluraprint_orcaslicer.launch import Launch
 from tests.conftest import FakeHost, ManualWorker, load_fixture, schema_errors, selection
-from tests.test_app import NOW, Harness, make_harness, status
+from tests.test_app import NOW, Harness, TabRecorder, make_harness, status
 
 ORIGIN = "https://print.example.edu"
 SHOW = "Show Pluraprint"
@@ -184,8 +184,6 @@ def test_a_managed_launch_is_still_a_kiosk(
 
 
 def test_the_tab_explains_station_pages_are_for_kiosks(user: Harness) -> None:
-    from tests.test_app import TabRecorder
-
     tab = TabRecorder()
     user.app.attach_tab(tab)
     user.app.start()

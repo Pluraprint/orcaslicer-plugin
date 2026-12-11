@@ -10,8 +10,10 @@ from pluraprint_orcaslicer.launch import Launch
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import PresetEdits, Selection
 from pluraprint_orcaslicer.state import (
+    AccountState,
     SendPhase,
     SendState,
+    SignInState,
     State,
     SyncState,
     blockers,
@@ -423,3 +425,49 @@ def test_summary_after_a_failed_send(ready: State) -> None:
         "tone": "critical",
         "text": "The project is too large to send.",
     }
+
+
+# -- User mode ------------------------------------------------------------------------------
+
+
+def person_state(ready: State, **account: object) -> State:
+    signed_in = AccountState(
+        origin="https://print.example.edu",
+        person={"userId": "u", "name": "Ada Lovelace", "email": "ada@example.edu"},
+        can={"send": True, "sendToPrint": True},
+    )
+    return replace(ready, launch=None, session=None, account=replace(signed_in, **account))
+
+
+def test_user_mode_needs_an_address_then_a_sign_in(ready: State) -> None:
+    assert codes(person_state(ready, origin=None, person=None)) == ["address_needed"]
+    assert codes(person_state(ready, person=None)) == ["not_signed_in"]
+    approving = person_state(ready, person=None, sign_in=SignInState("KDPT-7WQM", "https://x"))
+    assert codes(approving) == ["signing_in"]
+    assert view(approving)["account"]["code"] == "KDPT-7WQM"
+    assert codes(person_state(ready)) == []
+
+
+def test_user_mode_shows_the_server_not_a_station(ready: State) -> None:
+    state = view(person_state(ready, instance_name=None))
+
+    assert state["mode"] == "user"
+    assert state["header"] == {"instance": "print.example.edu", "station": None, "site": None}
+    assert state["person"] is None
+    assert state["editing"] is None
+    assert state["account"]["status"] == "signedIn"
+    assert state["account"]["person"]["initial"] == "A"
+
+
+def test_user_mode_keeps_the_preset_checks(ready: State) -> None:
+    state = person_state(ready, can={"send": True, "sendToPrint": False})
+    state = replace(state, selection=replace(state.selection, has_objects=False))
+
+    assert codes(state) == ["empty_plate"]
+
+
+def test_a_person_who_may_not_send(ready: State) -> None:
+    state = person_state(ready, can={"send": False, "sendToPrint": False})
+
+    assert codes(state) == ["send_not_allowed"]
+    assert view(state)["notice"]["tone"] == "critical"
