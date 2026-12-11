@@ -5,74 +5,126 @@
   "description": "Contracts between the plugin, Pluraprint Desktop and a Pluraprint server, protocol 1. Generated from @pluraprint/types; do not edit.",
   "$defs": {
     "Launch": {
-      "type": "object",
-      "properties": {
-        "protocol": {
-          "type": "number",
-          "const": 1
-        },
-        "mode": {
-          "type": "string",
-          "enum": [
-            "managed",
-            "connected"
-          ]
-        },
-        "instance": {
+      "oneOf": [
+        {
           "type": "object",
           "properties": {
-            "origin": {
-              "type": "string",
-              "format": "uri"
+            "protocol": {
+              "type": "number",
+              "const": 1
             },
-            "name": {
-              "anyOf": [
-                {
+            "mode": {
+              "type": "string",
+              "const": "managed"
+            },
+            "instance": {
+              "type": "object",
+              "properties": {
+                "origin": {
                   "type": "string",
-                  "maxLength": 200
+                  "format": "uri"
                 },
-                {
-                  "type": "null"
+                "name": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
-              ]
+              },
+              "required": [
+                "origin",
+                "name"
+              ],
+              "title": "LaunchInstance"
+            },
+            "channel": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "key": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{43,128}$"
+                }
+              },
+              "required": [
+                "url",
+                "key"
+              ],
+              "title": "LaunchChannel"
+            },
+            "writtenAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             }
           },
           "required": [
-            "origin",
-            "name"
+            "protocol",
+            "mode",
+            "instance",
+            "channel",
+            "writtenAt"
           ],
-          "title": "LaunchInstance"
+          "title": "ManagedLaunch"
         },
-        "channel": {
+        {
           "type": "object",
           "properties": {
-            "url": {
-              "type": "string",
-              "format": "uri"
+            "protocol": {
+              "type": "number",
+              "const": 1
             },
-            "key": {
+            "mode": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{43,128}$"
+              "const": "connected"
+            },
+            "instance": {
+              "type": "object",
+              "properties": {
+                "origin": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "name": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "origin",
+                "name"
+              ],
+              "title": "LaunchInstance"
+            },
+            "writtenAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
             }
           },
           "required": [
-            "url",
-            "key"
+            "protocol",
+            "mode",
+            "instance",
+            "writtenAt"
           ],
-          "title": "LaunchChannel"
-        },
-        "writtenAt": {
-          "type": "string",
-          "format": "date-time",
-          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          "title": "ConnectedLaunch"
         }
-      },
-      "required": [
-        "protocol",
-        "mode",
-        "instance",
-        "channel",
-        "writtenAt"
       ]
     },
     "ChannelSession": {

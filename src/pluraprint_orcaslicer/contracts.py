@@ -23,12 +23,22 @@ class LaunchChannel(TypedDict):
     key: str
 
 
-class Launch(TypedDict):
+class ManagedLaunch(TypedDict):
     protocol: Literal[1]
-    mode: Literal["managed", "connected"]
+    mode: Literal["managed"]
     instance: LaunchInstance
     channel: LaunchChannel
     writtenAt: str
+
+
+class ConnectedLaunch(TypedDict):
+    protocol: Literal[1]
+    mode: Literal["connected"]
+    instance: LaunchInstance
+    writtenAt: str
+
+
+type Launch = ManagedLaunch | ConnectedLaunch
 
 
 class StationSite(TypedDict):
