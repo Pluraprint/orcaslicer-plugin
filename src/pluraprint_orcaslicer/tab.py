@@ -10,6 +10,10 @@ Orca injects the same bridge into every page a tab or window shows, including on
 to, and does not say which page sent a message. So the launcher proves itself with a nonce
 generated for each load, and only a request carrying the current nonce mints a sign-in link.
 The link is posted with that nonce, used once, and expires within a minute.
+
+A job window asks for that job's Prepare alone (``window``). That page posts
+``pluraprint.station.done`` when the job leaves Prepare; it carries no nonce, since the station
+page never had one, so it can do no more than close the window it names.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 from pluraprint_orcaslicer.channel import ChannelClient
-from pluraprint_orcaslicer.contracts import StationHome, StationJob
+from pluraprint_orcaslicer.contracts import StationHome, StationJob, StationPage
 from pluraprint_orcaslicer.http import HttpError, NetworkError
 from pluraprint_orcaslicer.ui import tab_html
 
@@ -32,7 +36,9 @@ _log = logging.getLogger(__name__)
 
 StationTarget = StationHome | StationJob
 TabStatus = Literal["waiting", "unavailable", "opening", "failed"]
+DoneOutcome = Literal["queued", "closed"]
 HOME: StationHome = {"kind": "home"}
+DONE = "pluraprint.station.done"
 
 
 class StationHandle(Protocol):
@@ -63,9 +69,12 @@ class StationView:
         submit: Callable[[Callable[[], None]], None],
         *,
         make_nonce: Callable[[], str] = lambda: secrets.token_urlsafe(24),
+        on_done: Callable[[DoneOutcome], None] | None = None,
     ) -> None:
         self._submit = submit
         self._make_nonce = make_nonce
+        #: A job window's: its job left Prepare. Called once.
+        self._on_done = on_done
         self._lock = threading.Lock()
         self._handle: StationHandle | None = None
         self._connection = Connection(None, None)
@@ -106,6 +115,9 @@ class StationView:
         if not isinstance(message, dict):
             return
         data = cast("dict[str, object]", message)
+        if data.get("type") == DONE:
+            self._done(data)
+            return
         nonce = data.get("nonce")
         with self._lock:
             current = self._nonce
@@ -121,6 +133,21 @@ class StationView:
             self._wanted = True
         self._post_status()
         self._try_sign_in()
+
+    def _done(self, data: dict[str, object]) -> None:
+        outcome = data.get("outcome")
+        with self._lock:
+            target, on_done = self._target, self._on_done
+            if (
+                on_done is None
+                or target["kind"] != "job"
+                or data.get("jobId") != target["jobId"]
+                or outcome not in ("queued", "closed")
+            ):
+                _log.debug("station.done_ignored")
+                return
+            self._on_done = None
+        on_done(outcome)
 
     # -- Any thread -----------------------------------------------------------------------
 
@@ -169,7 +196,7 @@ class StationView:
         url: str | None = None
         failure: str | None = None
         try:
-            url = channel.station_page(target)["url"]
+            url = _station_page(channel, target)["url"]
         except HttpError as error:
             failure = error.message
         except NetworkError:
@@ -221,6 +248,17 @@ class StationView:
             handle.post(message)
         except Exception:  # noqa: BLE001 - a closing tab or window must not break the caller.
             _log.debug("station.post_failed", exc_info=True)
+
+
+def _station_page(channel: ChannelClient, target: StationTarget) -> StationPage:
+    """Desktop's link to ``target``. A Desktop from before job windows refuses ``window``; its
+    link to the job over the station pages still serves the window."""
+    try:
+        return channel.station_page(target)
+    except HttpError as error:
+        if error.code != "invalid_request" or target["kind"] != "job" or not target.get("window"):
+            raise
+        return channel.station_page({"kind": "job", "jobId": target["jobId"]})
 
 
 def _same_origin(url: str, origin: str) -> bool:

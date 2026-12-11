@@ -59,10 +59,18 @@ VERIFY_JOB: Final = "verify_job"
 HEARTBEAT_SECONDS: Final = 10.0
 #: How long the app may take to start exporting before a hand-off fails.
 START_SECONDS: Final = 60.0
+#: How long a hand-off waits for someone to identify in Pluraprint Desktop.
+IDENTIFY_SECONDS: Final = 180.0
+#: Why a hand-off ended when nobody identified in time.
+NOT_IDENTIFIED: Final = (
+    "Nobody identified in Pluraprint Desktop. Identify yourself, then print again."
+)
 #: How often a waiting hand-off checks whether Orca cancelled the job.
 POLL_SECONDS: Final = 0.25
 
-HandoffPhase = Literal["waiting", "exporting", "uploading", "sent", "failed", "cancelled"]
+HandoffPhase = Literal[
+    "waiting", "identifying", "exporting", "uploading", "sent", "failed", "cancelled"
+]
 _FINAL: Final = frozenset({"sent", "failed", "cancelled"})
 
 #: Orca's callbacks, as the binding receives them.
@@ -362,9 +370,14 @@ class PluraprintAgent:
         progress = _Progress(update)
         progress(STAGE_CREATE, 0)
         deadline = self._clock() + START_SECONDS
+        identify_by: float | None = None
         state = handoff.state
         while True:
             state = handoff.wait(state, self._poll_seconds)
+            if state.phase != "identifying":
+                identify_by = None
+            elif identify_by is None:
+                identify_by = self._clock() + IDENTIFY_SECONDS
             match state.phase:
                 case "sent":
                     progress(STAGE_WAITING, 0)
@@ -379,6 +392,8 @@ class PluraprintAgent:
                     handoff.update(
                         "failed", message="Pluraprint couldn't prepare the project in time."
                     )
+                case "identifying" if identify_by is not None and self._clock() >= identify_by:
+                    handoff.update("failed", message=NOT_IDENTIFIED)
                 case _:
                     pass
             if cancelled is not None and _cancelled(cancelled):

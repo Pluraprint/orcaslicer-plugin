@@ -49,6 +49,7 @@ Every call carries `Authorization: Bearer <channel key>`.
 | `GET /v1/session[?after=<revision>]` | The current `ChannelSession`. With `after`, held for up to 25 seconds until the revision moves past it, then answered either way |
 | `POST /v1/report` | The plugin's `ChannelReport`: its version, Orca's version, bundle revision, unsaved work and problems |
 | `POST /v1/person/clear` | The person pressed **Not you?** |
+| `POST /v1/person/request` | A send the station takes only from someone identified, with nobody identified: Desktop brings its identification forward, and the session names the person once they identify. Beside a person's own OrcaSlicer the plugin opens `pluraprint-desktop://identify?server=<origin>&pid=<OrcaSlicer>` instead, so the system brings Desktop to the front |
 | `POST /v1/station-page` | A `StationPage`: a one-time sign-in link to the station pages for a `StationTarget` (home or a job) |
 
 The session carries a short-lived server token for the station, the identified person, a sync
@@ -59,7 +60,8 @@ before it expires.
 ## The Pluraprint tab and the job window
 
 For `POST /v1/station-page`, Desktop asks the server for a one-time sign-in link for this station
-and the requested target: the station's home or a job, for the tab or the job window. The link
+and the requested target: the station's home or a job, for the tab or (with `window: true`, the
+job's Prepare alone) the job window. Desktop passes `window` through to the server. The link
 must be on the instance origin from the launch file; the plugin refuses any other. Opening it
 signs that browser in as the station and redirects to
 the target, so a reload never replays it. It carries no person: the station pages identify people

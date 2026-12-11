@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -105,6 +106,16 @@ def test_render_strips_keys_the_plugin_owns(bundle_doc: Bundle) -> None:
     assert process["layer_height"] == "0.2"
 
 
+def test_render_states_a_version_in_every_preset(bundle_doc: Bundle) -> None:
+    # Orca refuses a local bundle whose presets have no version it can parse.
+    changed = copy.deepcopy(bundle_doc)
+    changed["presets"][0]["settings"]["version"] = "not a version"
+
+    files = render(changed).files
+
+    assert {content["version"] for content in files.values()} == {"2.5.3"}
+
+
 def test_render_keeps_the_print_host(bundle_doc: Bundle) -> None:
     """Orca's own Print without printer agents reaches the server's print host and is refused."""
     machine = render(bundle_doc).files["machine/Bambu Lab X1C 0.4.json"]
@@ -129,6 +140,8 @@ def test_render_ties_processes_and_filaments_to_full_machine_names(bundle_doc: B
         full("Prusa MK4- 0.4"),
     ]
     assert files["filament/PLA Red.json"]["compatible_prints"] == []
+    # Orca refuses the key on any other kind.
+    assert "compatible_prints" not in files["process/0.20mm Standard.json"]
     assert files["filament/PLA Red.json"]["filament_settings_id"] == "PLA Red"
 
 
@@ -177,6 +190,33 @@ def test_render_keeps_presets_in_use_as_tombstones(bundle_doc: Bundle) -> None:
     assert tombstone.unavailable_reason == TOMBSTONE_REASON
     assert second.files["filament/PLA Red.json"] == first.files["filament/PLA Red.json"]
     assert second.manifest.revision == "rev-2"
+
+
+def test_tombstones_from_an_older_plugin_are_made_valid_for_orca(bundle_doc: Bundle) -> None:
+    first = render(bundle_doc)
+    # What plugin 0.1.0 wrote: no version, and compatible_prints on every kind.
+    older: dict[str, dict[str, Any]] = {
+        path: {
+            **{key: value for key, value in content.items() if key != "version"},
+            "compatible_prints": [],
+        }
+        for path, content in first.files.items()
+    }
+    gone = copy.deepcopy(bundle_doc)
+    gone["presets"] = [p for p in gone["presets"] if p["kind"] != "process"]
+    gone["revision"] = "rev-2"
+
+    second = render(
+        gone,
+        previous=first.manifest,
+        previous_files=older,
+        in_use={full("0.20mm Standard"), full("PLA Red")},
+    )
+
+    process = second.files["process/0.20mm Standard.json"]
+    assert process["version"] == "2.5.3"
+    assert "compatible_prints" not in process
+    assert second.files["filament/PLA Red.json"]["compatible_prints"] == []
 
 
 def test_render_drops_removed_presets_not_in_use(bundle_doc: Bundle) -> None:

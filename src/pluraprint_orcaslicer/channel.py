@@ -23,6 +23,7 @@ from pluraprint_orcaslicer.launch import Launch
 SESSION_PATH: Final = "/v1/session"
 REPORT_PATH: Final = "/v1/report"
 CLEAR_PERSON_PATH: Final = "/v1/person/clear"
+REQUEST_PERSON_PATH: Final = "/v1/person/request"
 STATION_PAGE_PATH: Final = "/v1/station-page"
 
 #: Desktop holds a session request this long when nothing changes.
@@ -63,6 +64,16 @@ class ChannelClient:
         self._http.request(
             "POST",
             f"{self._launch.channel_url}{CLEAR_PERSON_PATH}",
+            headers=self._headers,
+            json_body={},
+            timeout=10,
+        )
+
+    def request_person(self) -> None:
+        """Ask Desktop to bring its identification forward; the session names the person."""
+        self._http.request(
+            "POST",
+            f"{self._launch.channel_url}{REQUEST_PERSON_PATH}",
             headers=self._headers,
             json_body={},
             timeout=10,

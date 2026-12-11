@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Literal
 
 from pluraprint_orcaslicer.orca_values import parse_strings
 
@@ -17,7 +18,16 @@ SELECTION_KEYS = (
     "filament_settings_id",
     "filament_colour",
     "slicing_pipeline_plugin",
+    # Name the Pluraprint preset a person's copy was saved from (``origins``).
+    "notes",
+    "filament_notes",
 )
+
+
+#: A preset's settings, serialized as Orca writes them.
+Settings = Mapping[str, str]
+#: A process or filament preset, by kind and full name.
+PresetKey = tuple[Literal["process", "filament"], str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,13 +39,25 @@ class PresetEdits:
 
 
 @dataclass(frozen=True, slots=True)
+class SelectedPreset:
+    """A preset in use as it will slice: its name and every setting, unsaved edits included."""
+
+    name: str
+    settings: Settings = field(default_factory=dict[str, str])
+
+
+@dataclass(frozen=True, slots=True)
 class Selection:
     #: Every resolved setting (``PresetBundle.full_config``), serialized.
     config: Mapping[str, str] = field(default_factory=dict[str, str])
-    #: Edits not saved to the selected presets; the filament entry is the edited filament.
+    #: Edits not saved to the selected printer preset; Pluraprint refuses any.
     machine_edits: PresetEdits | None = None
-    process_edits: PresetEdits | None = None
-    filament_edits: PresetEdits | None = None
+    #: The process preset, and each filament slot's preset, as they will slice.
+    process_preset: SelectedPreset | None = None
+    filament_presets: tuple[SelectedPreset | None, ...] = ()
+    #: The Pluraprint presets they are compared with, by kind and full name
+    #: (``origins.Origins.baselines``).
+    baselines: Mapping[PresetKey, Settings] = field(default_factory=dict[PresetKey, Settings])
     has_objects: bool = False
     project_dirty: bool = False
     #: 1-based plates to send, or None for every plate with objects. Orca 2.5 gives plugins no

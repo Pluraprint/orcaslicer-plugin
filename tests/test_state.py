@@ -18,7 +18,7 @@ from pluraprint_orcaslicer.state import (
     display_name,
     view,
 )
-from tests.conftest import full, selection
+from tests.conftest import full, in_use, selection
 
 
 @pytest.fixture
@@ -115,7 +115,7 @@ def test_ready_to_send(ready: State) -> None:
         "station": "Kiosk 2",
         "site": "Main Library",
     }
-    assert shown["person"] == {"identified": True, "name": "Ada Lovelace"}
+    assert shown["person"] == {"identified": True, "name": "Ada Lovelace", "required": False}
     assert shown["send"] == {
         "enabled": True,
         "label": "Send to Pluraprint",
@@ -156,24 +156,27 @@ def test_blockers_are_ordered(ready: State, session_doc: ChannelSession) -> None
         "empty_plate",
         "limit_exceeded",
         "no_printer",
-        "not_identified",
         "sending",
     ]
     assert view(state)["notice"] == {
         "tone": "warning",
         "text": "Can't reach Pluraprint Desktop. Is it running?",
     }
-    assert view(state)["person"] == {"identified": False, "name": None}
+    # Nobody identified doesn't stop a send: the station decides (``identify_to_send``).
+    assert view(state)["person"] == {"identified": False, "name": None, "required": False}
+    assert view(replace(state, identify_to_send=True))["person"]["required"] is True
 
 
 def test_changes_the_server_refuses_block_the_send(ready: State) -> None:
     state = replace(
         ready,
-        selection=replace(
-            selection(),
-            machine_edits=PresetEdits("m", (("nozzle_diameter", "0.6"),)),
-            process_edits=PresetEdits("p", (("machine_end_gcode", "M84"),)),
-            plates=(1, 2),
+        selection=in_use(
+            replace(
+                selection(),
+                machine_edits=PresetEdits("m", (("nozzle_diameter", "0.6"),)),
+                plates=(1, 2),
+            ),
+            process={"machine_end_gcode": "M84"},
         ),
     )
 
@@ -189,7 +192,7 @@ def test_changes_the_server_refuses_block_the_send(ready: State) -> None:
 def test_allowed_process_changes_do_not_block(ready: State) -> None:
     state = replace(
         ready,
-        selection=replace(selection(), process_edits=PresetEdits("p", (("layer_height", "0.16"),))),
+        selection=in_use(process={"layer_height": "0.16"}),
     )
 
     assert codes(state) == []

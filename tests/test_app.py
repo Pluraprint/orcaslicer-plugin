@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -42,11 +43,13 @@ from pluraprint_orcaslicer.selection import PresetEdits, Selection
 from pluraprint_orcaslicer.state import SendState
 from pluraprint_orcaslicer.ui import panel_html
 from tests.conftest import (
+    READY_CONFIG,
     FakeHost,
     FakeHttp,
     FakePanel,
     ManualWorker,
     full,
+    in_use,
     schema_errors,
     selection,
 )
@@ -83,6 +86,8 @@ class FakeChannel(ChannelClient):
         self.reports: list[ChannelReport] = []
         self.report_error: Exception | None = None
         self.cleared = 0
+        self.requested = 0
+        self.launch = launch
         self.station_targets: list[StationHome | StationJob] = []
 
     def session(self, after: int | None = None) -> ChannelSession:
@@ -103,6 +108,9 @@ class FakeChannel(ChannelClient):
 
     def clear_person(self) -> None:
         self.cleared += 1
+
+    def request_person(self) -> None:
+        self.requested += 1
 
     def station_page(self, target: StationHome | StationJob) -> StationPage:
         self.station_targets.append(target)
@@ -271,11 +279,12 @@ def connected(harness: Harness) -> Harness:
 # -- Starting ------------------------------------------------------------------------------
 
 
-def test_start_opens_the_panel_and_ready_renders_a_state(harness: Harness) -> None:
+def test_start_creates_a_hidden_panel_and_ready_renders_a_state(harness: Harness) -> None:
     harness.app.start()
 
     assert harness.worker.started
     assert harness.panel.html == panel_html()
+    assert harness.panel.visible is False  # Its page still runs the plugin's UI work.
     assert harness.panel.messages == []
 
     harness.message("ready")
@@ -313,7 +322,7 @@ def test_session_identifies_the_station_and_person(harness: Harness) -> None:
         "station": "Kiosk 2",
         "site": "Main Library",
     }
-    assert state["person"] == {"identified": True, "name": "Ada Lovelace"}
+    assert state["person"] == {"identified": True, "name": "Ada Lovelace", "required": False}
     assert state["notice"] == {"tone": "info", "text": "Loading your printers and materials…"}
     (report,) = harness.channel.reports
     assert schema_errors("ChannelReport", report) == []
@@ -575,7 +584,7 @@ def test_send_exports_uploads_and_follows_to_ready(
     (uploaded, declaration) = server.uploaded[0]
     assert schema_errors("ProjectDeclaration", declaration) == []
     assert declaration["projectSha256"] == hashlib.sha256(uploaded).hexdigest()
-    # Optional in the protocol for API keys, but a station's upload is refused without it.
+    # Named whenever someone identified; left out only when nobody has.
     person = declaration.get("person")
     assert person is not None
     assert person["userId"] == "3f1c2a8e-5b7d-4e2f-9a61-0c8d4b2e7f19"
@@ -613,13 +622,92 @@ def test_send_declares_the_job_being_edited(connected: Harness) -> None:
 
 
 def test_send_is_refused_while_blocked(connected: Harness) -> None:
-    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.host.selection = replace(connected.host.selection, has_objects=False)
 
     connected.message("send")
 
     assert connected.host.exported == []
     assert connected.app.state.send.phase == "idle"
-    assert [b["code"] for b in connected.panel.last_state["blockers"]] == ["not_identified"]
+    assert [b["code"] for b in connected.panel.last_state["blockers"]] == ["empty_plate"]
+
+
+def test_send_with_nobody_identified_leaves_the_person_out(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(status("received"))
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert len(connected.server.uploaded) == 1
+    assert "person" not in connected.server.uploaded[0][1]
+    assert connected.channel.requested == 0
+    assert connected.host.opened_links == []
+
+
+def identification_required() -> HttpError:
+    return HttpError(
+        403,
+        "identification_required",
+        "This station sends only for people who identify. Identify, then send again.",
+    )
+
+
+def test_a_station_that_wants_people_identified_asks_then_sends(connected: Harness) -> None:
+    person = connected.channel.current["person"]
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(identification_required())
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.app.state.identify_to_send
+    assert connected.app.state.send.phase == "identifying"
+    assert connected.panel.last_state["person"]["required"] is True
+    assert connected.channel.requested == 1  # A kiosk's Desktop is asked over the channel.
+    assert connected.outbox == []
+
+    # Desktop identifies someone: the panel's page brings the send back to the UI thread.
+    connected.server.uploads.append(status("received"))
+    connected.app.apply_session(changed(connected.channel.current, person=person))
+    assert connected.panel.messages[-1] == {"type": "handoff"}
+    connected.message("handoff")
+    connected.worker.run()
+
+    assert len(connected.host.exported) == 2
+    assert person is not None
+    sent = connected.server.uploaded[-1][1].get("person")
+    assert sent is not None
+    assert sent["userId"] == person["userId"]
+
+
+def test_once_asked_the_next_send_identifies_first(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(identification_required())
+    connected.message("send")
+    connected.worker.run()
+    connected.message("dismiss")
+
+    assert connected.app.state.send == SendState()
+
+    connected.message("send")
+    connected.worker.run()
+
+    assert connected.app.state.send.phase == "identifying"
+    assert len(connected.host.exported) == 1  # Only the first send was exported.
+
+
+def test_a_panel_send_nobody_identifies_for_ends(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(identification_required())
+    connected.message("send")
+    connected.worker.run()
+
+    connected.worker.run_later()
+
+    assert connected.app.state.send.phase == "failed"
+    assert connected.app.state.send.message == (
+        "Nobody identified in Pluraprint Desktop. Identify yourself, then print again."
+    )
 
 
 def test_a_failed_export_is_shown(connected: Harness) -> None:
@@ -802,17 +890,15 @@ def test_orca_cancels_while_the_server_is_busy(connected: Harness) -> None:
     ("edits", "code"),
     [
         ({"machine_edits": PresetEdits("m", (("nozzle_diameter", "0.6"),))}, "printer_changed"),
-        (
-            {"process_edits": PresetEdits("p", (("filename_format", "{input_filename}"),))},
-            "process_setting_refused",
-        ),
+        ({"process": {"filename_format": "{input_filename}"}}, "process_setting_refused"),
         ({"plates": (1, 3)}, "plates_refused"),
     ],
 )
 def test_send_is_refused_for_changes_the_server_refuses(
     connected: Harness, edits: dict[str, Any], code: str
 ) -> None:
-    connected.host.selection = replace(selection(), **edits)
+    process = edits.pop("process", None)
+    connected.host.selection = in_use(replace(selection(), **edits), process=process)
 
     connected.message("send")
 
@@ -1018,7 +1104,7 @@ def test_an_unreadable_selection_keeps_the_last_one(
     assert connected.app.state.selection is before
 
 
-def test_orca_print_events_warn(connected: Harness) -> None:
+def test_orca_print_events_to_a_pluraprint_printer_warn(connected: Harness) -> None:
     connected.panel.messages.clear()
 
     connected.app.on_lifecycle("PrintJobStarted")
@@ -1029,14 +1115,22 @@ def test_orca_print_events_warn(connected: Harness) -> None:
     (notification,) = connected.host.notifications
     assert notification[0] == "warning"
     assert "Send to Pluraprint" in notification[1]
+    link, show = connected.host.links[notification[1]]
+    assert link == "Show Pluraprint"
+    show()
+    assert connected.panel.visible is True
 
 
-def test_print_events_reopen_a_closed_panel(connected: Harness) -> None:
-    closed = close_panel(connected)
+def test_prints_to_the_persons_own_printers_are_theirs(connected: Harness) -> None:
+    connected.host.selection = replace(
+        connected.host.selection, config={**READY_CONFIG, "printer_settings_id": "My Prusa"}
+    )
+    connected.message("refresh")
 
-    connected.app.on_lifecycle("UploadStarted")
+    connected.app.on_lifecycle("PrintJobStarted")
+    connected.worker.run()
 
-    assert connected.panel is not closed
+    assert connected.host.notifications == []
 
 
 def test_pluraprint_agent_jobs_do_not_warn(connected: Harness) -> None:
@@ -1057,12 +1151,11 @@ def test_pluraprint_agent_jobs_do_not_warn(connected: Harness) -> None:
 def test_orca_print_sends_the_project(connected: Harness, ready_status: ProjectStatus) -> None:
     connected.server.uploads.append(status("received", retryAfterSeconds=3))
     connected.server.statuses.append(ready_status)
-    closed = close_panel(connected)
     handoff, queued = Handoff(), list[Callable[[], None]]()
 
     connected.app.hand_off(handoff, queued.append)  # Orca's job thread.
 
-    assert connected.panel is not closed  # The panel shows what happens next.
+    assert connected.panel.visible is False  # Orca's job shows the progress.
     assert handoff.state.phase == "waiting"
     (export,) = queued
     export()  # Orca's UI thread.
@@ -1094,17 +1187,90 @@ def test_orca_print_asks_the_page_without_orca_queue(connected: Harness) -> None
 
 
 def test_orca_print_is_refused_with_the_reason(connected: Harness) -> None:
-    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.host.selection = replace(connected.host.selection, has_objects=False)
     handoff = Handoff()
 
     connected.app.hand_off(handoff, lambda task: task())
     connected.worker.run()
 
-    reason = "Identify yourself to Pluraprint to send."
+    reason = "Add a model to the plate."
     assert handoff.state.phase == "failed"
     assert handoff.state.message == reason
     assert connected.host.exported == []
     assert connected.host.notifications == [("error", reason)]
+    assert connected.host.links[reason][0] == "Show Pluraprint"
+
+
+def test_orca_print_with_nobody_identified_sends(connected: Harness) -> None:
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(status("received"))
+    handoff = Handoff()
+
+    connected.app.hand_off(handoff, lambda task: task())
+    connected.worker.run()
+
+    assert handoff.state.phase == "sent"
+    assert "person" not in connected.server.uploaded[0][1]
+
+
+def test_orca_print_asks_desktop_when_the_station_wants_people_identified(
+    connected: Harness,
+) -> None:
+    person = connected.channel.current["person"]
+    connected.app.apply_session(changed(connected.channel.current, person=None))
+    connected.server.uploads.append(identification_required())
+    handoff, queued = Handoff(), list[Callable[[], None]]()
+
+    connected.app.hand_off(handoff, queued.append)
+    queued.pop()()  # Orca's UI thread.
+    connected.worker.run()
+
+    assert handoff.state.phase == "identifying"
+    assert connected.app.state.send == SendState()  # Orca's job shows it, not the panel.
+    assert connected.channel.requested == 1
+    assert connected.host.notifications == [
+        ("info", "Identify yourself in Pluraprint Desktop to send this print.")
+    ]
+
+    # Desktop identifies someone: the print goes ahead on Orca's UI thread.
+    connected.server.uploads.append(status("received"))
+    connected.app.apply_session(changed(connected.channel.current, person=person))
+    queued.pop()()
+
+    assert handoff.state.phase == "exporting"
+    assert len(connected.host.exported) == 2
+
+
+def test_beside_a_persons_own_orca_the_identify_link_brings_desktop_forward(
+    host: FakeHost,
+    launch_doc: dict[str, Any],
+    session_doc: ChannelSession,
+    bundle_doc: Bundle,
+) -> None:
+    launch_doc = {**launch_doc, "mode": "connected"}
+    storage = host.storage_dir()
+    storage.mkdir(parents=True)
+    (storage / LAUNCH_FILE).write_text(json.dumps(launch_doc), encoding="utf-8")
+    host.selection = selection()
+    harness = make_harness(host, parse_launch(launch_doc), session_doc, bundle_doc)
+    harness.connect()
+    harness.app.apply_session(changed(harness.channel.current, person=None))
+    harness.server.uploads.append(identification_required())
+
+    harness.message("send")
+    harness.worker.run()
+
+    assert harness.host.opened_links == [
+        f"pluraprint-desktop://identify?server=https%3A%2F%2Fprint.example.edu&pid={os.getpid()}"
+    ]
+    assert harness.channel.requested == 0
+
+    # Without a way to open it, Desktop is asked over the channel instead.
+    harness.host.links_open = False
+    harness.message("dismiss")
+    harness.message("send")
+    harness.worker.run()
+    assert harness.channel.requested == 1
 
 
 def test_orca_print_is_refused_while_sending(connected: Harness) -> None:
@@ -1226,39 +1392,38 @@ def close_panel(harness: Harness) -> FakePanel:
     return panel
 
 
-def test_closing_the_panel_says_how_to_get_it_back(connected: Harness) -> None:
+def test_closing_the_panel_hides_it_from_then_on(connected: Harness) -> None:
     closed = close_panel(connected)
     connected.worker.run()
 
-    link, show = connected.host.links["The Pluraprint panel is closed."]
-    assert link == "Show it"
-    assert connected.panel is closed
+    # A hidden panel takes its place, and nobody is told: the plugin menu shows it again.
+    assert connected.panel is not closed
+    assert connected.panel.visible is False
+    assert connected.host.notifications == []
 
-    show()
+
+def test_a_hidden_panel_keeps_the_plugin_working(connected: Harness) -> None:
+    close_panel(connected)
     connected.message("ready")
 
-    assert connected.panel is not closed
-    assert connected.panel.last_state["send"]["enabled"] is True
-
-
-def test_a_closed_panel_stays_closed(connected: Harness) -> None:
-    closed = close_panel(connected)
-    before = len(closed.messages)
-
-    connected.app.on_lifecycle("ObjectAdded")
     connected.app.apply_session(connected.channel.current)
     connected.worker.settle()
 
-    assert connected.panel is closed
-    assert len(closed.messages) == before
+    assert connected.panel.last_state["send"]["enabled"] is True
 
 
-def test_attention_reopens_a_closed_panel(connected: Harness) -> None:
-    closed = close_panel(connected)
+def test_the_panel_is_shown_again_after_the_person_showed_it(harness: Harness) -> None:
+    harness.app.start()
+    harness.app.open_panel()  # Orca's plugin menu.
+    assert harness.panel.visible is True
+    harness.app.stop()
 
-    connected.app.request_attention()
+    restarted = make_harness(
+        harness.host, harness.channel.launch, harness.channel.current, harness.bundle
+    )
+    restarted.app.start()
 
-    assert connected.panel is not closed
+    assert restarted.panel.visible is True
 
 
 def test_no_notice_when_the_plugin_stops(connected: Harness) -> None:
@@ -1385,7 +1550,7 @@ def test_a_sent_job_opens_its_window_signed_in_to_the_job(
     window.on_message({"type": "ready", "nonce": window.nonce})
     connected.worker.run()
 
-    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042}]
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042, "window": True}]
     assert window.messages[-1] == {"type": "navigate", "nonce": window.nonce, "url": SIGN_IN}
     result = connected.panel.last_state["send"]["result"]
     assert result["hint"] == "Finish it in its window: owner, colors and approval."
@@ -1413,7 +1578,7 @@ def test_the_window_keeps_the_launcher_safeguards(
     window.on_message({"type": "ready", "nonce": window.nonce})
     connected.worker.run()
 
-    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042}]
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1042, "window": True}]
     assert window.nonce != tab_nonce
     assert [m["type"] for m in tab.messages if m["type"] == "navigate"] == []
 
@@ -1452,8 +1617,71 @@ def test_a_second_send_replaces_the_window(connected: Harness, ready_status: Pro
     second.on_message({"type": "ready", "nonce": second.nonce})
     connected.worker.run()
 
-    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1043}]
+    assert connected.channel.station_targets == [{"kind": "job", "jobId": 1043, "window": True}]
     assert connected.app.state.job_window
+
+
+def test_the_window_closes_when_its_job_is_queued(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+
+    window.on_message({"type": "pluraprint.station.done", "jobId": 1042, "outcome": "queued"})
+    connected.worker.run()
+
+    assert connected.host.open_windows == []
+    assert not connected.app.state.job_window
+    assert ("info", "Job #1042 is in the Pluraprint queue.") in connected.host.notifications
+
+
+def test_a_rejected_job_closes_its_window_quietly(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+
+    window.on_message({"type": "pluraprint.station.done", "jobId": 1042, "outcome": "closed"})
+    connected.worker.run()
+
+    assert connected.host.open_windows == []
+    assert connected.host.notifications == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"type": "pluraprint.station.done", "jobId": 7, "outcome": "queued"},
+        {"type": "pluraprint.station.done", "jobId": 1042, "outcome": "printed"},
+        {"type": "pluraprint.station.done", "jobId": "1042", "outcome": "queued"},
+        {"type": "pluraprint.station.done"},
+    ],
+)
+def test_the_window_stays_for_another_jobs_done(
+    connected: Harness, ready_status: ProjectStatus, message: dict[str, object]
+) -> None:
+    sent(connected, ready_status)
+    (window,) = connected.host.windows
+
+    window.on_message(message)
+    connected.worker.run()
+
+    assert connected.host.open_windows == [window]
+
+
+def test_a_replaced_windows_done_leaves_the_new_window(
+    connected: Harness, ready_status: ProjectStatus
+) -> None:
+    sent(connected, ready_status)
+    first = connected.host.windows[0]
+    connected.message("dismiss")
+    sent(connected, with_job(ready_status, 1043))
+    second = connected.host.windows[-1]
+
+    first.on_message({"type": "pluraprint.station.done", "jobId": 1042, "outcome": "queued"})
+    connected.worker.run()
+
+    assert connected.host.open_windows == [second]
 
 
 def test_closing_the_window_forgets_it(connected: Harness, ready_status: ProjectStatus) -> None:

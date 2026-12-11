@@ -75,7 +75,9 @@
     byId("person-name").textContent = person.identified ? person.name : "Nobody identified";
     byId("person-hint").textContent = person.identified
       ? "Sending as this person"
-      : "Tap your card, or enter your PIN, at this kiosk.";
+      : person.required
+        ? "This station asks you to identify in Pluraprint Desktop when you send."
+        : "Send now, and identify at the station when you prepare the job.";
     byId("clear-person").hidden = !person.identified;
   }
 
@@ -139,7 +141,7 @@
 
   function renderSend(send, blockers) {
     var button = byId("send");
-    var busy = send.phase === "exporting" || send.phase === "uploading" || send.phase === "slicing";
+    var busy = send.phase === "identifying" || send.phase === "exporting" || send.phase === "uploading" || send.phase === "slicing";
     button.disabled = !send.enabled;
     button.setAttribute("aria-busy", busy ? "true" : "false");
     byId("send-label").textContent = send.label;
@@ -212,10 +214,12 @@
     if (!person) return;
     node.classList.toggle("anonymous", !person.identified);
     var name = byId("bar-person-name");
-    name.textContent = person.identified ? person.name : "Identify yourself";
+    name.textContent = person.identified ? person.name : "Not identified";
     name.title = person.identified
       ? "Sending as " + person.name
-      : "Tap your card, or enter your PIN, at this kiosk.";
+      : person.required
+        ? "This station asks you to identify in Pluraprint Desktop when you send."
+        : "Send now, and identify at the station when you prepare the job.";
     byId("bar-clear-person").hidden = !person.identified;
   }
 
@@ -247,7 +251,7 @@
 
   function renderBarSend(state) {
     var send = state.send;
-    var busy = send.phase === "exporting" || send.phase === "uploading" || send.phase === "slicing";
+    var busy = send.phase === "identifying" || send.phase === "exporting" || send.phase === "uploading" || send.phase === "slicing";
     var result = send.result;
 
     var line = byId("bar-line");

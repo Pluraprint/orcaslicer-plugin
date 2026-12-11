@@ -12,7 +12,7 @@ same computer, and the Pluraprint server.
                      Desktop's local channel (127.0.0.1)
                      GET /v1/session   station, token, person, sync hint
                      POST /v1/report   plugin, Orca and project status
-                     POST /v1/person/clear
+                     POST /v1/person/clear, /v1/person/request
 ```
 
 Every request and response is typed by `schemas/protocol-1.json`, exported from Pluraprint, and
@@ -28,7 +28,7 @@ Every request and response is typed by `schemas/protocol-1.json`, exported from 
 | `app.py` | `App`: the state machine. Starts the channel loop, syncs presets, sends projects, renders the panel |
 | `state.py` | Immutable `State`, `blockers()` (why Send is disabled) and `view()` (the panel's view model) |
 | `bundle.py`, `manifest.py` | Render a server bundle into Orca preset files; swap them into place; remember what each preset is |
-| `selection.py`, `check.py` | Read what is selected in Orca and decide what Pluraprint would refuse |
+| `selection.py`, `origins.py`, `check.py` | Read what is selected in Orca, find the Pluraprint preset each comes from and what the project changes, and decide what Pluraprint would refuse |
 | `declaration.py` | Build the declaration that travels with a project |
 | `launch.py`, `channel.py`, `api.py`, `http.py`, `tls.py` | The launch file, the local channel, the server API and a standard-library HTTP client |
 | `tab.py` | `StationView`: signs the Pluraprint tab or the job window in to the station pages and steers them |
@@ -63,17 +63,27 @@ with `ready`.
 
 ## The panel
 
-The panel opens as a dock pane under the 3D view, 92 DIPs tall, where the page shows a one-row
+The panel is optional: a status and troubleshooting view. Orca's **Print** and **Send** go to
+Pluraprint through the printer agent, Orca's job shows the upload, a notification says what needs
+the person, and a job window opens when Pluraprint has the job.
+
+The app still creates the panel at start, hidden: its page is what runs the plugin's work on
+Orca's UI thread (reading the selection, Orca's version, the preset folder), and a hidden pane
+keeps its page running. **Pluraprint** in Orca's plugin menu shows it, and the plugin remembers
+the choice in `panel.json` in its storage folder; closing it hides it from then on, and a hidden
+one takes its place. Notifications that need the panel carry a **Show Pluraprint** link. Orca
+files a pane under the plugin that is running on the thread that opens it, so the link's
+callback, which runs on the UI thread outside any plugin call, shows the pane from a short-lived
+plugin thread.
+
+Shown, the panel is a dock pane under the 3D view, 92 DIPs tall, where the page shows a one-row
 bar; docked at a side or made taller, it shows the full layout. Both are CSS layouts of the same
 view model, chosen by the viewport's height and aspect, so `view()` carries a one-line `summary`
 for the bar. Orca remembers where the person left the pane.
 
-Closing the pane calls `on_close` on Orca's UI thread. The app leaves it closed and pushes a
-notification with a **Show it** link. Orca files a pane under the plugin that is running on the
-thread that opens it, so the link's callback, which runs on the UI thread outside any plugin call,
-opens the pane from a short-lived plugin thread. Only a print the person starts in Orca reopens a
-closed pane on its own (`App.request_attention`): Print or Send through the printer agent, and
-any other Print, Send or print-host upload, which the panel then warns about.
+A print to a Pluraprint printer that doesn't go through the agent (printer agents off) never
+reaches Pluraprint, and a notification says how to send it. Prints to the person's own printers
+are left alone.
 
 ## Presets
 
@@ -88,6 +98,7 @@ under `_local/pluraprint/`:
   `_local/pluraprint/…` names;
 - settings the plugin owns, such as `post_process`, are removed from what the server sent;
 - each process names the slicing check in `slicing_pipeline_plugin` and `plugins`;
+- each process and filament ends its notes with the line naming it ([Project settings](#project-settings));
 - a preset that disappears from the bundle while it is selected is kept as a tombstone the check
   refuses, so Orca never loses the person's current selection mid-edit.
 
@@ -116,11 +127,21 @@ Orca reloads it the spent launcher stays put instead of asking again.
 
 Orca 2.5.3 has no API to bring a tab to the front, so a send would otherwise finish out of
 sight. When a send reaches `ready` with a job, the worker opens a modeless window
-(`orca.host.ui.create_window`, 900 × 700, titled "Pluraprint · Job #1042") on the job's station
-page. The launcher asks to sign in only once it has loaded, since Orca can drop a post made
-before then. There is one job window: the next job closes it and opens a new one, in front and
-with its own title, and the panel's result card points to it while it is open. If Orca can't
-open a window, a notification names the job instead.
+(`orca.host.ui.create_window`, 900 × 700, titled "Pluraprint · Job #1042") on that job's
+Prepare alone: the target carries `window: true`, and the server sends it to the job's own
+page (`/station/job/1042`) without the station's navigation. The launcher asks to sign in only
+once it has loaded, since Orca can drop a post made before then. There is one job window: the
+next job closes it and opens a new one, in front and with its own title, and the panel's result
+card points to it while it is open. If Orca can't open a window, a notification names the job
+instead.
+
+When the job leaves Prepare, the page posts `pluraprint.station.done` with the job and an
+outcome (`queued`, or `closed` for a job rejected, cancelled or not shown there). The plugin
+closes the window from the worker and, for `queued`, notifies that the job is in the queue. The
+message carries no nonce, since station pages never had one; the view honors it only for its
+own job, once, so a page can do no more than close the window it is in. A Desktop from before
+job windows refuses `window` with `invalid_request`, and the plugin asks again for the job's
+page over the station.
 
 The tab also opens the job, and the plugin steers its station pages with two broadcasts they
 handle through `window.orca.onMessage`: open a job and reset. Desktop's idle reset sends the
@@ -138,6 +159,26 @@ again after the `Retry-After` it gives, bounded to 30 seconds, up to four attemp
 polls the project until the server has sliced it or refused it, for at most 15 minutes, and
 removes the exported file either way. A result without a cost shows no cost.
 
+## Project settings
+
+People print with their own settings. The server slices a project with the Pluraprint presets
+its presets come from, plus every setting the project changes from them, within the limits
+Pluraprint sets for each material. `origins.py` finds where each preset in use comes from:
+
+- the printer must **be** a Pluraprint printer preset;
+- a filament is a Pluraprint filament, or a **copy** a person saved from one: every preset the
+  plugin writes ends its notes (`notes`, `filament_notes`) with `pluraprint-ref: <ref>`, and
+  Orca copies the notes with the settings, so the line names the material;
+- the process is a Pluraprint process, a copy of one, or **any other** process preset, which is
+  compared with the printer's default Pluraprint process.
+
+The declaration's `tweaks` are every setting each preset in use sets differently from its
+Pluraprint preset, read as Orca serializes both (`Host.read_presets`), for the process and for
+each filament slot on its own; unsaved edits, saved copies and settings a reopened project
+brought with it all count. The slicing check and the panel check the values that will slice
+against the limits of the Pluraprint preset each one comes from, and the server checks the
+changes again (`processTweaksIssue`, `filamentTweaksProblem`) before it slices.
+
 The server refuses some changes outright, so **Send to Pluraprint** stays disabled while the
 selection has one (`declaration.refusals`, shown by `state.blockers`):
 
@@ -148,7 +189,7 @@ selection has one (`declaration.refusals`, shown by `state.blockers`):
 - a subset of more than one plate. Orca 2.5 gives plugins no plate list, so the plugin sends
   every plate today.
 
-The slicing check doesn't repeat these: it sees resolved settings, not what the person changed.
+The slicing check doesn't repeat these: it sees resolved settings, not what the project changed.
 Errors the server answers are shown by their stable code (`api.describe`); `project_refused`
 shows the server's own sentence.
 
@@ -172,12 +213,23 @@ The agent (`agent.py`, bound in `plugin.py`) turns them into **Send to Pluraprin
 - **The hand-off.** Orca 2.5.3 opens its own print dialog, then runs a job that first checks the
   connection with an empty `verify_job` (answered at once) and then calls `start_local_print` (or
   `start_send_gcode_to_sdcard` for Send) on its job thread. The agent ignores the sliced file Orca
-  made, creates a `Handoff` and asks the app to send. The app opens the panel, exports the project
+  made, creates a `Handoff` and asks the app to send. The app exports the project
   on the UI thread through Orca's queue for it (`set_queue_on_main_fn`, else a round trip through
   the page), and uploads it as **Send to Pluraprint** does, reporting progress to Orca's job. The
   job succeeds once the server has the project; the panel follows the slicing.
-- **Refusals and cancelling.** If **Send to Pluraprint** would be disabled, the job fails, the
-  panel opens and a notification gives the panel's reason. Cancelling Orca's job stops the upload.
+- **Identifying.** Nobody need identify to send where the station lets anyone upload and have
+  the server slice: the declaration leaves `person` out and the job is prepared at the station,
+  where the person identifies. Where the station wants people identified, the server answers
+  `identification_required`; the app remembers it (`identify_to_send`), a notification asks, and
+  the send waits, for up to three minutes, until the session names someone; then it sends again.
+  Beside a person's own OrcaSlicer the app opens Desktop's
+  `pluraprint-desktop://identify?server=…&pid=…` link: OrcaSlicer is in front, so the system
+  brings Desktop forward, which Desktop can't do by itself, and Desktop gives OrcaSlicer the screen
+  back afterwards. A kiosk's Desktop is asked over the channel (`POST /v1/person/request`), as is
+  any Desktop the link couldn't be opened for. A send from the panel waits the same way.
+- **Refusals and cancelling.** If **Send to Pluraprint** would be disabled for another reason,
+  the job fails and a notification gives the panel's reason with **Show Pluraprint**. Cancelling
+  Orca's job stops the upload.
 - **Orca's dialogs.** With OrcaSlicer#16709, an agent can take over Orca's print and send dialogs;
   the agent answers `DialogMode.Takeover`, so Print goes straight to the hand-off. Orca 2.5.3 has
   no such mode and shows its dialog.

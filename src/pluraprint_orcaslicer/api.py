@@ -164,6 +164,8 @@ def describe(error: HttpError, orca_version: str | None = None) -> str:
             return "Pluraprint is still preparing its print settings. Trying again shortly."
         case "station_forbidden":
             return "This kiosk isn't allowed to send from OrcaSlicer. Ask your administrator."
+        case "identification_required":
+            return "This station sends only for people who identify. Identify, then send again."
         case "invalid_request":
             return "Pluraprint couldn't read the plugin's request. Update Pluraprint Desktop."
         case "project_refused":

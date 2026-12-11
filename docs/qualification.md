@@ -10,20 +10,20 @@ version.
 ## Loading
 
 - [ ] Installed as `pluraprint.whl` with grants pre-written, Orca loads the plugin without asking
-      for permission, and the panel opens as a one-row bar docked under the 3D view once the 3D
-      view shows.
-- [ ] The bar shows the person (or **Identify yourself**), the printer, process and filament chips
+      for permission and shows no panel; presets sync and the selection is read with the panel
+      hidden (its page keeps running).
+- [ ] **Pluraprint** in Orca's plugin menu shows the panel as a one-row bar docked under the 3D
+      view, without a flash of it at start when hidden. After a restart it is shown again.
+- [ ] The bar shows the person (or **Not identified**), the printer, process and filament chips
       with swatches, one line of what matters most and **Send to Pluraprint**, at 1 080p and at a
       narrow window width; a send shows its progress in the button, then the result line with
       **Done**.
 - [ ] Docking the panel at the left or right, or dragging it taller, shows the full layout;
       docking it back at the bottom shows the bar. Orca restores the last layout after a restart.
-- [ ] Closing the panel shows "The Pluraprint panel is closed." with **Show it**, which reopens it
-      where it was. Nothing else reopens it, apart from a Print, Send or print-host upload
-      started in Orca.
-- [ ] Closing the panel and running **Pluraprint** from Orca's plugin menu brings it back.
-- [ ] After reopening from the notification, disabling the plugin closes the panel (Orca filed it
-      under the plugin).
+- [ ] Closing the panel hides it, with no notification, and it stays hidden after a restart;
+      nothing but the plugin menu and a **Show Pluraprint** link shows it again.
+- [ ] After showing it from a notification's link, disabling the plugin closes the panel (Orca
+      filed it under the plugin).
 - [ ] After replacing the wheel and removing `__whl_extracted__/pluraprint_orcaslicer`, Orca runs
       the new version (the panel footer shows it).
 - [ ] With no launch file, the panel says to open OrcaSlicer from Pluraprint and nothing else
@@ -46,9 +46,13 @@ version.
 ## Job window
 
 - [ ] After **Send to Pluraprint** reaches its job, a window titled "Pluraprint · Job #…" opens
-      in front of Orca, centered on it, shows the launcher briefly, then the job's station page
-      signed in as the station. The result card says to finish it in its window. No "Sent to
-      Pluraprint as job" notification appears.
+      in front of Orca, centered on it, shows the launcher briefly, then the job's Prepare alone
+      (no station tabs) signed in as the station. The result card says to finish it in its
+      window. No "Sent to Pluraprint as job" notification appears.
+- [ ] Buttons, selects and list rows in the window and the tab are not filled with Orca's teal;
+      only the primary action is.
+- [ ] Queueing or approving the job closes the window, and a notification says the job is in the
+      queue. Rejecting or cancelling it closes the window without one.
 - [ ] The same happens after **Print** and **Send** through the printer agent.
 - [ ] Links in the window's station pages load in the window and stay on the instance's origin;
       note what a link that opens a new window (`target="_blank"`) does.
@@ -84,19 +88,23 @@ version.
 
 ## Sending
 
-- [ ] **Send to Pluraprint** stays disabled with the right reason for: nobody identified, empty
-      plate, a non-Pluraprint preset, no printer that fits.
+- [ ] **Send to Pluraprint** stays disabled with the right reason for: empty plate, a
+      non-Pluraprint preset, no printer that fits. Nobody identified doesn't disable it.
 - [ ] Sending a two-plate project with unsaved edits uploads with progress, then shows the job,
       print time, material and cost (when the server gives one); the job holds both plates and
       the edits.
-- [ ] Edited settings arrive as tweaks in the declaration.
+- [ ] Edited settings arrive as tweaks in the declaration: unsaved edits, a process or filament
+      preset saved from a Pluraprint one (its notes keep the `pluraprint-ref` line), a person's own
+      process preset, and settings a reopened project brings with it; each filament slot on its
+      own. A value outside a material's limit blocks the send with the limit's sentence.
 - [ ] Disconnecting the network mid-upload shows a sentence and leaves no file in
       `storage/outbox/`.
 - [ ] With printer agents off, Orca's own Print and Send upload to the print host every
       Pluraprint machine preset names (`<origin>/api/slicing/v1/orca/print-host`); Orca's
       connection test for it passes, and the upload gets the server's clear refusal pointing to
-      **Send to Pluraprint**, shown by Orca as is. Orca also shows the warning notification and
-      reopens a closed panel. No job is made.
+      **Send to Pluraprint**, shown by Orca as is. Orca also shows the warning notification with
+      **Show Pluraprint**. No job is made. A print to one of the person's own printers shows no
+      warning.
 - [ ] Changing a printer setting disables **Send to Pluraprint** with "Pluraprint uses its own
       printer settings. Revert your printer changes to send."; reverting enables it again.
 - [ ] Changing `post_process`, `filename_format` or a G-code template in the process preset
@@ -119,12 +127,21 @@ With `"use_printer_agents": true` in `OrcaSlicer.conf`:
 - [ ] With a preset without a print host, the printer appears as **Pluraprint** (`pluraprint`)
       and can be selected without entering an access code.
 - [ ] **Print** with a person identified: Orca's dialog accepts the printer (model, storage) and
-      its job passes `verify_job`; the panel opens if closed, the project is exported, Orca's job
-      shows upload progress and succeeds, and the panel follows the job to its number. The job
-      holds every plate and unsaved edits, not Orca's sliced file.
+      its job passes `verify_job`; the panel stays as it was, the project is exported, Orca's job
+      shows upload progress and succeeds, and the job window opens with the job. The job holds
+      every plate and unsaved edits, not Orca's sliced file.
+- [ ] **Print** with nobody identified, at a station that lets anyone upload and slice: the job
+      is sent with no person and its window opens, where the person identifies to prepare it.
+- [ ] **Print** with nobody identified, at a station that wants people identified: a notification
+      asks to identify in Pluraprint Desktop, Desktop comes to the front with its identification
+      (beside a person's own OrcaSlicer too), and once someone identifies the print goes ahead and
+      OrcaSlicer comes back to the front. Nobody identifying within three minutes fails Orca's
+      job with a sentence. The next Print asks before exporting.
+- [ ] The Device (Web) tab of a Pluraprint printer shows the station's pages once the Pluraprint
+      tab or a job window has opened, and how to sign in before.
 - [ ] **Send** (send to printer storage) does the same.
-- [ ] With nobody identified, an empty plate or a non-Pluraprint filament, Orca's job fails, the
-      panel opens and a notification gives the panel's reason; nothing is uploaded.
+- [ ] With an empty plate or a non-Pluraprint filament, Orca's job fails and a notification gives
+      the panel's reason with **Show Pluraprint**; nothing is uploaded.
 - [ ] Pressing **Send to Pluraprint**, then Orca's **Print** while it uploads, fails the Print
       with "Pluraprint is already sending a project…".
 - [ ] Cancelling Orca's job during the upload stops it, leaves nothing in `storage/outbox/`, and

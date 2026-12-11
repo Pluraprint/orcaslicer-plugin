@@ -38,18 +38,35 @@ def test_printer_not_pluraprint(manifest: Manifest) -> None:
     assert found[0].message == "Choose a Pluraprint printer. This one isn't set up in Pluraprint."
 
 
-def test_process_not_pluraprint(manifest: Manifest) -> None:
-    found = problems(manifest, print_settings_id="0.20mm Standard @BBL X1C")
+def test_any_process_is_allowed_on_a_pluraprint_printer(manifest: Manifest) -> None:
+    # It is compared with the printer's default process, and needs no slicing check.
+    assert problems(manifest, print_settings_id="My own quality") == []
 
-    # Without a Pluraprint process there is no slicing check to miss, nor its limits.
-    assert codes(found) == [("process_not_pluraprint", None)]
+
+def test_without_a_pluraprint_printer_only_the_printer_is_named(manifest: Manifest) -> None:
+    found = problems(manifest, printer_settings_id="Generic", print_settings_id="Mine")
+
+    assert codes(found)[0] == ("printer_not_pluraprint", None)
+    assert ("process_not_pluraprint", None) not in codes(found)
+
+
+def test_a_copy_saved_from_a_pluraprint_filament_is_that_filament(manifest: Manifest) -> None:
+    found = problems(
+        manifest,
+        filament_settings_id=f'"My PLA";"{full("PETG Any color")}"',
+        filament_notes='"Hot.\\npluraprint-ref: material:7:color:13:BAMBU_LAB_X1C:0.4";""',
+    )
+
+    assert found == []
 
 
 def test_filament_not_pluraprint(manifest: Manifest) -> None:
     found = problems(manifest, filament_settings_id=f'"{full("PLA Red")}";"Generic PLA"')
 
     assert codes(found) == [("filament_not_pluraprint", 2)]
-    assert found[0].message == "Filament 2: choose a Pluraprint filament."
+    assert found[0].message == (
+        "Filament 2: choose a Pluraprint filament, or one you saved from one."
+    )
 
 
 def test_unparsable_filament_list_is_one_unknown_filament(manifest: Manifest) -> None:

@@ -273,3 +273,36 @@ def test_channel_asks_desktop_for_a_station_page(launch: Launch) -> None:
     assert (call.method, call.url) == ("POST", f"{launch.channel_url}{STATION_PAGE_PATH}")
     assert call.json_body == {"target": {"kind": "job", "jobId": 3}}
     assert call.headers == {"Authorization": f"Bearer {launch.channel_key}"}
+
+
+def test_a_job_window_asks_desktop_without_window_when_desktop_predates_it(setup: Setup) -> None:
+    setup.connect()
+    setup.tab.open({"kind": "job", "jobId": 7, "window": True})
+    setup.tab.html()
+    setup.channel.answers += [
+        HttpError(400, "invalid_request", "Send the station page's target."),
+        setup.page(),
+    ]
+
+    setup.tab.on_message({"type": "ready", "nonce": NONCE})
+    setup.run()
+
+    assert setup.channel.targets == [
+        {"kind": "job", "jobId": 7, "window": True},
+        {"kind": "job", "jobId": 7},
+    ]
+    assert setup.handle.navigations[0]["url"] == LINK
+
+
+def test_done_reaches_only_a_job_window_once(launch: Launch) -> None:
+    outcomes: list[str] = []
+    window = StationView(lambda task: task(), on_done=outcomes.append)
+    window.open({"kind": "job", "jobId": 7, "window": True})
+    tab = StationView(lambda task: task())
+
+    done = {"type": "pluraprint.station.done", "jobId": 7, "outcome": "queued"}
+    tab.on_message(done)
+    window.on_message(done)
+    window.on_message(done)
+
+    assert outcomes == ["queued"]

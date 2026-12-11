@@ -19,7 +19,9 @@ State is immutable and replaced under a lock; every change re-renders the panel.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import os
 import secrets
 import threading
 import time
@@ -31,8 +33,9 @@ from pathlib import Path
 from typing import Any, Final, cast
 
 from pluraprint_orcaslicer import declaration as declarations
+from pluraprint_orcaslicer import origins
 from pluraprint_orcaslicer.__about__ import __version__
-from pluraprint_orcaslicer.agent import Handoff
+from pluraprint_orcaslicer.agent import IDENTIFY_SECONDS, NOT_IDENTIFIED, Handoff
 from pluraprint_orcaslicer.api import ServerClient, describe
 from pluraprint_orcaslicer.bundle import BundleStore, render
 from pluraprint_orcaslicer.channel import ChannelClient
@@ -45,13 +48,14 @@ from pluraprint_orcaslicer.contracts import (
     ProjectDeclaration,
     ProjectStatus,
 )
+from pluraprint_orcaslicer.desktop_link import identify_link
 from pluraprint_orcaslicer.host import Host, Panel, Window
 from pluraprint_orcaslicer.http import HttpClient, HttpError, NetworkError
 from pluraprint_orcaslicer.launch import Launch, LaunchError, launch_path, read_launch
 from pluraprint_orcaslicer.manifest import Manifest
 from pluraprint_orcaslicer.selection import SELECTION_KEYS, Selection
 from pluraprint_orcaslicer.state import Blocker, SendState, State, SyncState, blockers, view
-from pluraprint_orcaslicer.tab import Connection, StationHandle, StationView
+from pluraprint_orcaslicer.tab import Connection, DoneOutcome, StationHandle, StationView
 from pluraprint_orcaslicer.tls import create_ssl_context
 from pluraprint_orcaslicer.ui import panel_html
 from pluraprint_orcaslicer.worker import Worker
@@ -77,7 +81,12 @@ BUSY_RETRYING: Final = "Pluraprint is busy, retrying…"
 #: Orca's own Print, Send and print-host upload. Pluraprint refuses them unless they go through
 #: its printer agent.
 _PRINT_EVENTS: Final = frozenset({"UploadStarted", "PrintJobStarted", "SendJobStarted"})
+#: The link that shows the Pluraprint panel from a notification.
+_SHOW_PANEL: Final = "Show Pluraprint"
+#: The panel's visibility, in the plugin's storage folder.
+_PANEL_FILE: Final = "panel.json"
 _ALREADY_SENDING: Final = "Pluraprint is already sending a project. Try again when it's done."
+_IDENTIFY: Final = "Identify yourself in Pluraprint Desktop to send this print."
 _CLEARED: Final = "The kiosk was reset, so the project wasn't sent."
 
 
@@ -121,11 +130,17 @@ class App:
         self._window: tuple[StationView, Window] | None = None
         #: Orca's Print or Send waiting for the UI thread to export the project.
         self._handoff: Handoff | None = None
+        #: Orca's queue onto its UI thread, from the printer agent's last hand-off.
+        self._run_on_ui: Callable[[Callable[[], None]], None] | None = None
 
     # -- Lifecycle ------------------------------------------------------------------------
 
     def start(self) -> None:
-        """Called from ``on_load``: read the launch file, start threads, open the panel."""
+        """Called from ``on_load``: read the launch file, start threads, create the panel.
+
+        The panel is created hidden unless the person showed it last time: its page also runs
+        the plugin's work on Orca's UI thread, so it exists even when nobody looks at it.
+        """
         self._storage = self._host.storage_dir()
         try:
             launch = read_launch(launch_path(self._storage))
@@ -140,7 +155,7 @@ class App:
             threading.Thread(
                 target=self._channel_loop, name="pluraprint-channel", daemon=True
             ).start()
-        self.open_panel()
+        self._create_panel(visible=self._panel_wanted())
 
     def stop(self) -> None:
         self._stopped.set()
@@ -166,39 +181,56 @@ class App:
         self._tab.on_message(message)
 
     def open_panel(self) -> None:
-        """Show the panel, opening it again if it was closed. Any thread with the plugin's
-        identity (see ``Host.open_panel``)."""
+        """Show the panel, and keep showing it at the next start: Orca's plugin menu and the
+        **Show Pluraprint** links. Any thread with the plugin's identity (``Host.open_panel``)."""
+        self._remember_panel(visible=True)
+        self._create_panel(visible=True)
+
+    def _create_panel(self, *, visible: bool) -> None:
         with self._lock:
             panel = self._panel
-        if panel is not None and panel.is_open():
+        if panel is None or not panel.is_open():
+            panel = self._host.open_panel(
+                panel_html(), self.on_panel_message, self._on_panel_closed
+            )
+            with self._lock:
+                self._panel = panel
+                self._last_view = None
+        if visible:
             panel.show()
-            return
-        panel = self._host.open_panel(panel_html(), self.on_panel_message, self._on_panel_closed)
-        with self._lock:
-            self._panel = panel
-            self._last_view = None
-
-    def request_attention(self) -> None:
-        """The plugin needs the person, for example to explain why Orca's Print can't go ahead:
-        bring the panel back even if they closed it. Nothing else reopens a closed panel."""
-        self.open_panel()
+        else:
+            panel.hide()
 
     def _on_panel_closed(self) -> None:
-        """The person closed the panel (Orca's UI thread). Leave it closed, and say how to get
-        it back."""
+        """The person closed the panel (Orca's UI thread): it stays out of sight from now on,
+        and a hidden one takes its place to keep the plugin's work going."""
         with self._lock:
             self._panel = None
         if self._stopped.is_set():
             return
-        # Orca's notification blocks until its UI thread shows it; this is that thread.
-        self._worker.submit(
-            lambda: self._host.notify(
-                "info",
-                "The Pluraprint panel is closed.",
-                link="Show it",
-                on_link=self._show_panel_from_link,
+        self._remember_panel(visible=False)
+        self._detached(lambda: self._create_panel(visible=False))
+
+    def _panel_wanted(self) -> bool:
+        """Whether the person last chose to see the panel; hidden by default."""
+        if self._storage is None:
+            return False
+        try:
+            saved = json.loads((self._storage / _PANEL_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(saved, dict) and cast("dict[str, object]", saved).get("visible") is True
+
+    def _remember_panel(self, *, visible: bool) -> None:
+        if self._storage is None:
+            return
+        try:
+            self._storage.mkdir(parents=True, exist_ok=True)
+            (self._storage / _PANEL_FILE).write_text(
+                json.dumps({"visible": visible}), encoding="utf-8"
             )
-        )
+        except OSError:
+            _log.warning("panel.preference_unsaved", exc_info=True)
 
     def _show_panel_from_link(self) -> None:
         """Orca's UI thread, outside any plugin call: open the panel from the plugin's own
@@ -226,6 +258,7 @@ class App:
             case "clearPerson":
                 self._worker.submit(self._clear_person)
             case "dismiss":
+                self._cancel_waiting()
                 self._update(send=SendState())
             case "retrySync":
                 self._schedule_sync(0)
@@ -267,6 +300,10 @@ class App:
             keys.update(limit.key for preset in manifest.presets for limit in preset.limits)
         try:
             selection = self._host.read_selection(sorted(keys))
+            if manifest is not None:
+                # The Pluraprint presets in use are compared with, read in the same UI turn.
+                wanted = origins.resolve(selection, manifest).baselines()
+                selection = replace(selection, baselines=dict(self._host.read_presets(wanted)))
         except Exception:  # noqa: BLE001 - keep the last selection.
             _log.warning("selection.unavailable", exc_info=True)
             return
@@ -278,17 +315,27 @@ class App:
     def on_lifecycle(self, event: str, *, pluraprint: bool = False) -> None:
         """Any thread, inside Orca's call into the plugin. Ask the page to call back on the UI
         thread. ``pluraprint`` says the event is about the Pluraprint printer agent's printer,
-        whose Print and Send become **Send to Pluraprint**."""
+        whose Print and Send become **Send to Pluraprint**.
+
+        A print to a Pluraprint printer that didn't go through the agent never reaches
+        Pluraprint, so say how to send it. Prints to the person's own printers are theirs.
+        """
         self._post({"type": "refresh"})
-        if event in _PRINT_EVENTS and not (pluraprint and event != "UploadStarted"):
-            self.request_attention()
-            self._worker.submit(
-                lambda: self._host.notify(
-                    "warning",
-                    "Pluraprint prints only what you send with Send to Pluraprint in the "
-                    "Pluraprint panel.",
-                )
+        if event not in _PRINT_EVENTS or (pluraprint and event != "UploadStarted"):
+            return
+        manifest = self._state.manifest
+        if manifest is None or manifest.find("machine", self._state.selection.printer) is None:
+            return
+        self._worker.submit(
+            lambda: self._host.notify(
+                "warning",
+                "Pluraprint didn't get this print. Turn on Use printer agents instead of print "
+                "hosts in OrcaSlicer's Preferences, or use Send to Pluraprint in the "
+                "Pluraprint panel.",
+                link=_SHOW_PANEL,
+                on_link=self._show_panel_from_link,
             )
+        )
 
     # -- Slicing check (slicing thread) ---------------------------------------------------
 
@@ -312,17 +359,28 @@ class App:
         **Send to Pluraprint** would. Orca's job thread, inside its call into the plugin.
 
         The export needs the UI thread. ``run_on_ui`` is Orca's queue for it, given to the
-        agent; without it the panel page, which Orca's UI thread serves, is asked to call back.
-        The panel opens even if the person closed it, since it shows what happens next.
+        agent; without it the panel page, which Orca's UI thread serves even while the panel is
+        hidden, is asked to call back. Orca's job shows the progress, so the panel stays as the
+        person left it.
         """
         with self._lock:
             previous, self._handoff = self._handoff, handoff
+            if run_on_ui is not None:
+                self._run_on_ui = run_on_ui
         if previous is not None:
             previous.update("failed", message=_ALREADY_SENDING)
-        self.request_attention()
+        self._on_ui(self._start_handoff)
+
+    def _on_ui(self, work: Callable[[], None]) -> None:
+        """Run ``work`` on Orca's UI thread: through Orca's queue, else the page's call back.
+
+        Only hand-offs use this, and the page answers ``handoff`` with ``_start_handoff``.
+        """
+        with self._lock:
+            run_on_ui = self._run_on_ui
         if run_on_ui is not None:
             try:
-                run_on_ui(self._start_handoff)
+                run_on_ui(work)
             except Exception:  # noqa: BLE001 - fall back to the page.
                 _log.warning("agent.queue_unavailable", exc_info=True)
             else:
@@ -330,13 +388,24 @@ class App:
         self._post({"type": "handoff"})
 
     def _start_handoff(self) -> None:
-        """UI thread. Start a waiting hand-off, once."""
+        """UI thread. Start a hand-off that is waiting, or waiting for its person, once."""
         with self._lock:
             handoff = self._handoff
-            if handoff is None or handoff.state.phase != "waiting":
+            if handoff is None or handoff.state.phase not in ("waiting", "identifying"):
                 return
             self._handoff = None
+        if self._state.send.phase == "identifying":
+            self._update(send=SendState())  # The panel's waiting send goes ahead.
         self.send(handoff)
+
+    def _cancel_waiting(self) -> None:
+        """The panel's send waiting for someone to identify is dismissed."""
+        if self._state.send.phase != "identifying":
+            return
+        with self._lock:
+            handoff, self._handoff = self._handoff, None
+        if handoff is not None:
+            handoff.cancel()
 
     def send(self, handoff: Handoff | None = None) -> None:
         """Export the project and hand it to the worker. UI thread only."""
@@ -351,9 +420,13 @@ class App:
         session = cast("ChannelSession", state.session)
         person = session["person"]
         manifest = state.manifest
-        if person is None or manifest is None or state.orca_version is None:
+        if manifest is None or state.orca_version is None:
             if handoff is not None:
                 self._refuse(handoff, _refusal([]))
+            return
+        if person is None and state.identify_to_send:
+            # This station sends only for people who identify: ask before exporting.
+            self._await_person(handoff)
             return
         if handoff is not None and not handoff.update("exporting"):
             return  # Orca cancelled it.
@@ -389,10 +462,67 @@ class App:
             )
         )
 
+    def _await_person(self, handoff: Handoff | None) -> None:
+        """A send this station takes only from someone identified, with nobody identified: ask
+        Desktop to identify someone, and send once the session names them (``apply_session``).
+
+        ``handoff`` is Orca's Print or Send, which Orca's job shows and the agent ends if nobody
+        identifies in time. A send from the panel waits the same way, shown in the panel.
+        """
+        panel = handoff is None
+        waiting = handoff or Handoff()
+        if not waiting.update("identifying"):
+            return  # Orca cancelled it.
+        with self._lock:
+            previous, self._handoff = self._handoff, waiting
+        if previous is not None and previous is not waiting:
+            previous.update("failed", message=_ALREADY_SENDING)
+        self._update(send=SendState("identifying") if panel else SendState())
+        if panel:
+            self._worker.submit_later(IDENTIFY_SECONDS, lambda: self._expire(waiting))
+        self._worker.submit(self._ask_to_identify)
+
+    def _ask_to_identify(self) -> None:
+        """Bring Desktop's identification forward. Worker thread.
+
+        Beside a person's own OrcaSlicer, Desktop can't come to the front by itself, so the
+        plugin opens its ``identify`` link from OrcaSlicer, which is in front; Desktop gives
+        OrcaSlicer the screen back afterwards. A kiosk's Desktop is asked over the channel.
+        """
+        self._host.notify("info", _IDENTIFY)
+        launch = self._state.launch
+        if launch is not None and launch.mode == "connected":
+            if self._host.open_link(identify_link(launch.origin, os.getpid())):
+                return
+            _log.warning("desktop.identify_link_failed")
+        channel = self._channel
+        if channel is None:
+            return
+        try:
+            channel.request_person()
+        except (NetworkError, HttpError):
+            _log.warning("channel.request_person_failed")
+
+    def _expire(self, handoff: Handoff) -> None:
+        """A panel send nobody identified for in time ends. Worker thread."""
+        if handoff.state.phase != "identifying" or not handoff.update(
+            "failed", message=NOT_IDENTIFIED
+        ):
+            return
+        with self._lock:
+            if self._handoff is handoff:
+                self._handoff = None
+        if self._state.send.phase == "identifying":
+            self._update(send=SendState("failed", message=NOT_IDENTIFIED))
+
     def _refuse(self, handoff: Handoff, sentence: str) -> None:
         """Orca's Print or Send can't go ahead: end its job and say why."""
         if handoff.update("failed", message=sentence):
-            self._worker.submit(lambda: self._host.notify("error", sentence))
+            self._worker.submit(
+                lambda: self._host.notify(
+                    "error", sentence, link=_SHOW_PANEL, on_link=self._show_panel_from_link
+                )
+            )
 
     def _upload(
         self,
@@ -467,6 +597,12 @@ class App:
             self._update(send=SendState())
             return
         except HttpError as error:
+            if error.code == "identification_required" and "person" not in declaration:
+                # The station sends only for people who identify. Remember it, ask, and send
+                # again once someone has.
+                self._update(identify_to_send=True)
+                self._await_person(handoff)
+                return
             if (error.code == "busy" or error.status == 429) and attempt < BUSY_ATTEMPTS:
                 retrying = True
                 self._update(send=_BUSY_WAITING)
@@ -495,6 +631,8 @@ class App:
         # Orca's job ends here; the panel follows the slicing.
         if handoff is not None:
             handoff.update("sent")
+        if "person" not in declaration and self._state.identify_to_send:
+            self._update(identify_to_send=False)  # The station's template changed.
         self._follow(status, deadline=self._clock() + FOLLOW_SECONDS)
 
     def _fail_send(self, message: str, handoff: Handoff | None) -> None:
@@ -569,9 +707,13 @@ class App:
         worker calls this; it is a plugin thread, so Orca files the window under the plugin
         (see ``Host.open_window``). False when Orca couldn't open one.
         """
-        view = StationView(self._worker.submit)
+        view = StationView(
+            self._worker.submit,
+            on_done=lambda outcome: self._job_window_done(view, job_id, outcome),
+        )
         view.set_connection(self._tab_connection(self._state))
-        view.open({"kind": "job", "jobId": job_id})  # No launcher yet: only sets the target.
+        # The job's Prepare alone. No launcher yet: this only sets the target.
+        view.open({"kind": "job", "jobId": job_id, "window": True})
         html = view.html()
         self._close_job_window()
         try:
@@ -589,6 +731,21 @@ class App:
             self._window = (view, window)
         self._update(job_window=True)
         return True
+
+    def _job_window_done(self, view: StationView, job_id: int, outcome: DoneOutcome) -> None:
+        """Orca's UI thread: the window's job left Prepare, so the window closes. The worker
+        closes it, outside the window's own message handler."""
+
+        def close() -> None:
+            with self._lock:
+                current = self._window
+            if current is None or current[0] is not view:
+                return
+            self._close_job_window()
+            if outcome == "queued":
+                self._host.notify("info", f"Job #{job_id} is in the Pluraprint queue.")
+
+        self._worker.submit(close)
 
     def _close_job_window(self) -> None:
         with self._lock:
@@ -653,6 +810,11 @@ class App:
             self._tab.reset()
             self._close_job_window()
         self._update(**changes)
+        if session.get("person") is not None:
+            with self._lock:
+                handoff = self._handoff
+            if handoff is not None and handoff.state.phase == "identifying":
+                self._on_ui(self._start_handoff)
         if "matching" in changes:
             self._rematch()
         if previous is None or session["syncHint"] != previous["syncHint"]:

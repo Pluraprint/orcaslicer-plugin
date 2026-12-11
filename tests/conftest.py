@@ -20,7 +20,7 @@ from pluraprint_orcaslicer.host import MessageHandler, NotificationLevel
 from pluraprint_orcaslicer.http import HttpClient, Multipart, ProgressCallback, Response
 from pluraprint_orcaslicer.launch import Launch, parse_launch
 from pluraprint_orcaslicer.manifest import Kind, Manifest, PresetInfo
-from pluraprint_orcaslicer.selection import Selection
+from pluraprint_orcaslicer.selection import PresetKey, SelectedPreset, Selection, Settings
 from pluraprint_orcaslicer.worker import Task, Worker
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,6 +79,35 @@ def selection(**overrides: str) -> Selection:
     return Selection(config={**READY_CONFIG, **overrides}, has_objects=True)
 
 
+#: What the Pluraprint process and filaments of ``READY_CONFIG`` set, for comparing.
+BASE_PROCESS: Mapping[str, str] = {"layer_height": "0.2", "post_process": ""}
+BASE_FILAMENT: Mapping[str, str] = {"nozzle_temperature": "220"}
+
+
+def in_use(
+    chosen: Selection | None = None,
+    *,
+    process: Mapping[str, str] | None = None,
+    filaments: Mapping[int, Mapping[str, str]] | None = None,
+) -> Selection:
+    """``chosen`` with its presets as they will slice: the Pluraprint presets it names, with
+    ``process`` and each 1-based slot's ``filaments`` settings changed."""
+    chosen = chosen or selection()
+    process_name = chosen.process or ""
+    baselines: dict[PresetKey, Settings] = {("process", process_name): BASE_PROCESS}
+    baselines.update({("filament", name): BASE_FILAMENT for name in chosen.filaments})
+    changed = filaments or {}
+    return replace(
+        chosen,
+        process_preset=SelectedPreset(process_name, {**BASE_PROCESS, **(process or {})}),
+        filament_presets=tuple(
+            SelectedPreset(name, {**BASE_FILAMENT, **changed.get(index + 1, {})})
+            for index, name in enumerate(chosen.filaments)
+        ),
+        baselines=baselines,
+    )
+
+
 @pytest.fixture(autouse=True)
 def _no_launch_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(LAUNCH_FILE_ENV, raising=False)
@@ -130,12 +159,18 @@ class FakePanel:
         self.messages: list[dict[str, Any]] = []
         self.open = True
         self.shown = 0
+        #: Whether the person can see it; Orca shows a new panel until it is hidden.
+        self.visible = True
 
     def post(self, message: dict[str, Any]) -> None:
         self.messages.append(copy.deepcopy(message))
 
     def show(self) -> None:
         self.shown += 1
+        self.visible = True
+
+    def hide(self) -> None:
+        self.visible = False
 
     def is_open(self) -> bool:
         return self.open
@@ -190,6 +225,9 @@ class FakeHost:
         self.panel: FakePanel | None = None
         self.windows: list[FakeWindow] = []
         self.window_error: Exception | None = None
+        #: Links opened through the system, and whether opening them works.
+        self.opened_links: list[str] = []
+        self.links_open = True
 
     def storage_dir(self) -> Path:
         return self.root / "storage"
@@ -203,7 +241,12 @@ class FakeHost:
     def read_selection(self, keys: Collection[str]) -> Selection:
         # Like Orca, return only the settings asked for.
         config = {key: value for key, value in self.selection.config.items() if key in keys}
-        return replace(self.selection, config=config)
+        return replace(self.selection, config=config, baselines={})
+
+    def read_presets(self, keys: Collection[PresetKey]) -> dict[PresetKey, Settings]:
+        # The selection's baselines stand for the presets Orca has.
+        known = self.selection.baselines
+        return {key: known[key] for key in keys if key in known}
 
     def export_project(self, path: Path) -> None:
         if self.export_error is not None:
@@ -230,6 +273,10 @@ class FakeHost:
         window = FakeWindow(html, title, on_message, on_close)
         self.windows.append(window)
         return window
+
+    def open_link(self, url: str) -> bool:
+        self.opened_links.append(url)
+        return self.links_open
 
     @property
     def open_windows(self) -> list[FakeWindow]:
