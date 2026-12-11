@@ -1,0 +1,7 @@
+{
+  "id": "5f0c3a52-8d1e-4b7a-9c2f-6e4d1a0b3c55",
+  "userCode": "KDPT-7WQM",
+  "approveUrl": "https://print.example.edu/orca/approve?code=KDPT-7WQM",
+  "expiresAt": "2027-01-15T08:10:00Z",
+  "pollSeconds": 5
+}

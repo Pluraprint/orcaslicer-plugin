@@ -7,8 +7,11 @@ import pytest
 
 from pluraprint_orcaslicer.api import (
     BUNDLE_PATH,
+    CONNECTIONS_PATH,
     IDEMPOTENCY_HEADER,
+    JOBS_PATH,
     MATCHING_PATH,
+    ME_PATH,
     PROJECTS_PATH,
     BundleAnswer,
     ServerClient,
@@ -19,9 +22,10 @@ from pluraprint_orcaslicer.contracts import (
     MatchingRequest,
     ProjectDeclaration,
     ProjectStatus,
+    SignInStart,
 )
 from pluraprint_orcaslicer.http import HttpError, Response
-from tests.conftest import FakeHttp, json_response
+from tests.conftest import FakeHttp, json_response, load_fixture
 
 ORIGIN = "https://print.example.edu"
 
@@ -268,3 +272,118 @@ def test_an_unsupported_version_without_one_known() -> None:
     error = HttpError(400, "orca_version_unsupported", "No.")
 
     assert "for this OrcaSlicer." in describe(error)
+
+
+# -- User mode ------------------------------------------------------------------------------
+
+PERSON_TOKEN = "ppo_AbCdEfGh12345678_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ01234-_"
+
+
+def person_client(*answers: Response | Exception) -> tuple[ServerClient, FakeHttp, list[bool]]:
+    asked: list[bool] = []
+
+    def token(refresh: bool) -> str:
+        asked.append(refresh)
+        return PERSON_TOKEN
+
+    http = FakeHttp(*answers)
+    return ServerClient(ORIGIN, token, http, refreshable=False), http, asked
+
+
+def test_starting_a_sign_in_carries_no_token() -> None:
+    sign_in = load_fixture("sign-in.json")
+    server, http, asked = person_client(json_response(sign_in, status=201))
+    request: SignInStart = {
+        "challenge": "A" * 43,
+        "deviceName": "Ada's Mac",
+        "pluginVersion": "0.1.0",
+        "orcaVersion": "2.5.3",
+    }
+
+    assert server.start_sign_in(request) == sign_in
+
+    (call,) = http.calls
+    assert (call.method, call.url) == ("POST", f"{ORIGIN}{CONNECTIONS_PATH}")
+    assert "Authorization" not in call.headers
+    assert call.json_body == request
+    assert asked == []
+
+
+def test_redeeming_sends_the_verifier_without_a_token() -> None:
+    token = load_fixture("connection-token.json")
+    server, http, _ = person_client(json_response(token))
+
+    assert server.redeem("5f0c3a52/../x", "v" * 64) == token
+
+    (call,) = http.calls
+    assert call.url == f"{ORIGIN}{CONNECTIONS_PATH}/5f0c3a52%2F..%2Fx/token"
+    assert call.json_body == {"verifier": "v" * 64}
+    assert "Authorization" not in call.headers
+
+
+def test_person_requests_carry_the_connection_token() -> None:
+    me, job = load_fixture("person-session.json"), load_fixture("job.json")
+    server, http, _ = person_client(
+        json_response(me), json_response(job), json_response(job), Response(204, {}, b"")
+    )
+
+    assert server.me() == me
+    assert server.job(1042) == job
+    assert server.send_job(1042) == job
+    server.sign_out()
+
+    assert [(c.method, c.url) for c in http.calls] == [
+        ("GET", f"{ORIGIN}{ME_PATH}"),
+        ("GET", f"{ORIGIN}{JOBS_PATH}/1042"),
+        ("POST", f"{ORIGIN}{JOBS_PATH}/1042/send"),
+        ("DELETE", f"{ORIGIN}{CONNECTIONS_PATH}/current"),
+    ]
+    assert all(c.headers["Authorization"] == f"Bearer {PERSON_TOKEN}" for c in http.calls)
+
+
+def test_a_refused_person_token_is_not_retried() -> None:
+    server, http, asked = person_client(HttpError(401, "token_invalid", "No."))
+
+    with pytest.raises(HttpError):
+        server.me()
+
+    assert len(http.calls) == 1
+    assert asked == [False]
+
+
+@pytest.mark.parametrize(
+    ("code", "sentence"),
+    [
+        ("token_invalid", "Your Pluraprint sign-in has ended. Sign in again to send."),
+        ("token_expired", "Your Pluraprint sign-in has ended. Sign in again to send."),
+        (
+            "personal_disabled",
+            "Sending from your own OrcaSlicer is turned off on this Pluraprint. "
+            "Ask your administrator, or send from a Pluraprint station.",
+        ),
+        ("person_forbidden", "The server's own sentence."),
+        ("identification_required", "Sign in to Pluraprint to send."),
+        (
+            "invalid_request",
+            "Pluraprint couldn't read the plugin's request. Update the Pluraprint plugin.",
+        ),
+        ("sign_in_denied", "The sign-in was declined. Sign in again if that wasn't you."),
+        ("sign_in_expired", "The sign-in wasn't approved in time. Sign in again."),
+        ("sign_in_invalid", "That sign-in can't be used any more. Sign in again."),
+        ("job_not_found", "Pluraprint has no job of yours with that number."),
+        ("job_unavailable", "The server's own sentence."),
+        ("job_changed", "The job changed meanwhile. Check it, then try again."),
+        ("project_refused", "The server's own sentence."),
+        ("busy", "Pluraprint is busy. Try again in a moment."),
+    ],
+)
+def test_user_mode_refusals_have_a_sentence(code: str, sentence: str) -> None:
+    error = HttpError(403, code, "The server's own sentence.")
+
+    assert describe(error, "2.5.3", kiosk=False) == sentence
+
+
+def test_user_mode_never_mentions_a_kiosk() -> None:
+    error = HttpError(401, "http_error", "Pluraprint didn't accept this kiosk.")
+
+    assert describe(error, kiosk=False) == "Pluraprint didn't accept your sign-in. Sign in again."

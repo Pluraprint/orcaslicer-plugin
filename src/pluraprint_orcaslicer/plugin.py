@@ -20,12 +20,13 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import orca  # Exists only inside OrcaSlicer; see stubs/orca.
 
 from pluraprint_orcaslicer import agent
 from pluraprint_orcaslicer.__about__ import __version__
+from pluraprint_orcaslicer.account import ADDRESS_FILE
 from pluraprint_orcaslicer.app import App
 from pluraprint_orcaslicer.check import failure_message
 from pluraprint_orcaslicer.constants import (
@@ -301,23 +302,42 @@ def _takeover() -> Any:
 
 
 def _network_grants() -> list[str]:
-    """The Pluraprint server and Desktop's local channel, from the launch file if present.
+    """The Pluraprint server and Desktop's local channel: the launch file's server, else the
+    address the person entered in User mode.
 
-    Managed kiosks get these grants from Desktop before Orca starts, so nobody is asked.
+    Managed kiosks get these grants from Desktop before Orca starts, so nobody is asked. A
+    person's own OrcaSlicer asks for the address they entered; a new address is asked for at
+    the next start.
     """
     grants = ["http://127.0.0.1"]
     path = os.environ.get(LAUNCH_FILE_ENV)
-    candidates = [Path(path)] if path else []
+    folders: list[Path] = []
     module = Path(__file__).resolve()
     if "orca_plugins" in module.parts:
         root = Path(*module.parts[: module.parts.index("orca_plugins") + 1])
-        candidates.append(root / "plugin_data" / "pluraprint" / LAUNCH_FILE)
+        folders.append(root / "plugin_data" / "pluraprint")
+    candidates = [Path(path)] if path else []
+    candidates += [folder / LAUNCH_FILE for folder in folders]
+    candidates += [folder / ADDRESS_FILE for folder in folders]
     for candidate in candidates:
-        try:
-            origin = json.loads(candidate.read_text(encoding="utf-8"))["instance"]["origin"]
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        if isinstance(origin, str) and origin.startswith(("https://", "http://")):
+        origin = _origin_in(candidate)
+        if origin is not None and origin not in grants:
             grants.append(origin)
-            break
     return grants
+
+
+def _origin_in(path: Path) -> str | None:
+    """``instance.origin`` of a launch file, or ``origin`` of the saved address."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    data = cast("dict[str, Any]", document)
+    instance = data.get("instance")
+    holder = cast("dict[str, Any]", instance) if isinstance(instance, dict) else data
+    origin = holder.get("origin")
+    if isinstance(origin, str) and origin.startswith(("https://", "http://")):
+        return origin
+    return None
